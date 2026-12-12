@@ -5086,6 +5086,7 @@ namespace netxs::gui
 
                 if (command == ipc::main_focus)
                 {
+                    auto local_target = (ui32)master.hWnd;
                     auto target_list = std::span<ui32>{ (ui32*)data.ptr, data.len / sizeof(ui32) };
                     if constexpr (debug_foci)
                     {
@@ -5093,7 +5094,30 @@ namespace netxs::gui
                         for (auto t : target_list) s += "  " + utf::to_hex_0x(t) + (t == master.hWnd ? " <- this\n" : "\n");
                         log<faux>(s);
                     }
-                    do_main_focus(target_list);
+                    if (target_list.size())
+                    {
+                        if (!is_focused_window && local_target != target_list.back() && mouse_captured())
+                        {
+                            mouse_release();
+                        }
+                        if (is_focused_window && target_list.size() && local_target != target_list.back()) // xwl: Ctrl+Click instantly makes window focused.
+                        {
+                            for (auto& t : target_list)
+                            {
+                                if (t == local_target)
+                                {
+                                    std::swap(t, target_list.back());
+                                    break;
+                                }
+                            }
+                            if (local_target != target_list.back()) log("%% Window has an unexpected focus (unlisted)", prompt::x11);
+                            send_main_focus(target_list); // Resend updated list (xwl case - window is focused on any click).
+                        }
+                        else
+                        {
+                            do_main_focus(target_list);
+                        }
+                    }
                 }
                 else if (command == ipc::pass_input) // Keybd input and state.
                 {
@@ -9314,7 +9338,7 @@ namespace netxs::gui
         void window_cleanup() { /*do nothing on X11*/ }
         void window_set_title(view utf8)
         {
-            x11::session_ptr->window_set_title(master.wm_hWnd, utf8);
+            session.window_set_title(master.wm_hWnd, utf8);
         }
         fp2d mouse_get_pos()
         {
@@ -9325,9 +9349,9 @@ namespace netxs::gui
             captured_pointer_id = master_pointer_id;
             if constexpr (debugmode)
             {
-                x11::session_ptr->sendrq<x11::req::xi2::grab_device>({ .major_opcode = x11::session_ptr->xi2_major_opcode,
-                                                                       .window_id    = (ui32)master.wm_hWnd,
-                                                                       .device_id    = master_pointer_id }, {},
+                session.sendrq<x11::req::xi2::grab_device>({ .major_opcode = session.xi2_major_opcode,
+                                                             .window_id    = (ui32)master.wm_hWnd,
+                                                             .device_id    = master_pointer_id }, {},
                 [&](auto& ev, view payload)
                 {
                     if (ev.type != x11::event::Error)
@@ -9344,15 +9368,15 @@ namespace netxs::gui
             }
             else
             {
-                x11::session_ptr->sendrq<x11::req::xi2::grab_device>({ .major_opcode = x11::session_ptr->xi2_major_opcode,
-                                                                       .window_id    = (ui32)master.wm_hWnd,
-                                                                       .device_id    = master_pointer_id });
+                session.sendrq<x11::req::xi2::grab_device>({ .major_opcode = session.xi2_major_opcode,
+                                                             .window_id    = (ui32)master.wm_hWnd,
+                                                             .device_id    = master_pointer_id });
             }
         }
         void mouse_release_impl()
         {
-            x11::session_ptr->sendrq<x11::req::xi2::ungrab_device>({ .major_opcode = x11::session_ptr->xi2_major_opcode,
-                                                                     .device_id    = captured_pointer_id });
+            session.sendrq<x11::req::xi2::ungrab_device>({ .major_opcode = session.xi2_major_opcode,
+                                                           .device_id    = captured_pointer_id });
         }
         bool mouse_catch_outside(si32 button_id)
         {
