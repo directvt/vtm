@@ -3167,6 +3167,7 @@ namespace netxs::gui
             sync mutex{}; // foci: Mutex.
             uset group{}; // foci: Members including leader.
             bool has_gear_focus{}; // foci: Window has gear focus (to prevent focus on hover an inactive member window).
+            bool os_focused{}; // foci: Master (wm) window has OS input focus.
             ui32 wheel{}; // foci: Focus group leader id.
             ui32 owner{}; // foci: Our master window id.
 
@@ -3175,14 +3176,29 @@ namespace netxs::gui
                 auto lock = std::lock_guard{ mutex };
                 group.insert(target);
             }
-            bool focused(bool is_focused_window = faux)
+            bool any_focused()
             {
                 auto lock = std::lock_guard{ mutex };
-                if (is_focused_window)
+                if (os_focused)
                 {
                     group.insert(owner);
                     wheel = owner;
                 }
+                return !group.empty();
+            }
+            bool is_focused_window()
+            {
+                auto lock = std::lock_guard{ mutex };
+                return os_focused;
+            }
+            void set_os_focused(bool new_state)
+            {
+                auto lock = std::lock_guard{ mutex };
+                os_focused = new_state;
+            }
+            bool focused()
+            {
+                auto lock = std::lock_guard{ mutex };
                 return !group.empty();
             }
             bool get_gear_focus()
@@ -3219,7 +3235,7 @@ namespace netxs::gui
                 _copy_peers(local_group_copy);
                 group.clear();
                 wheel = {};
-                return local_group_copy;
+                return std::pair{ local_group_copy, os_focused };
             }
             bool clear()
             {
@@ -3303,6 +3319,7 @@ namespace netxs::gui
             auto changed_os_focus(bool new_focus_state, std::vector<ui32>& group_copy)
             {
                 auto lock = std::lock_guard{ mutex };
+                os_focused = new_focus_state;
                 auto was_unfocused = group.empty();
                 auto switched = (wheel == owner) != new_focus_state;
                 group_copy.clear();
@@ -3534,7 +3551,7 @@ namespace netxs::gui
                 auto owner_ptr = owner.This();
                 if (f.state)
                 {
-                    if (owner.mfocus.focused(owner.is_focused_window)) // We are the focus tree endpoint.
+                    if (owner.mfocus.any_focused()) // We are the focus tree endpoint.
                     {
                         owner.base::signal(tier::request, input::events::focus::add, { .gear_id = f.gear_id, .focus_type = f.focus_type });
                     }
@@ -3709,7 +3726,6 @@ namespace netxs::gui
         bool  ontop_state{ faux }; // winbase: Always on-top state.
         si32  prev_window_state{ winstate::normal }; // winbase: The previous window state to restore from the minimized state.
         bool  activated_by_ctrl_click{}; // winbase: Window just received a multi-focus offer (to filter any first Ctrl+AnyClick inside the just focused window).
-        bool  is_focused_window{};       // winbase: Master (wm) window has input focus.
         std::vector<ui32> focus_group_copy; // winbase: Cache of the focused target list.
 
         winbase(auth& indexer, cfg_t& config, twod grip_cell)
@@ -3810,10 +3826,10 @@ namespace netxs::gui
 
         void window_make_focused()
         {
-            if constexpr (debug_foci) log("window_make_focused() is_focused_window=%%", is_focused_window);
+            if constexpr (debug_foci) log("window_make_focused() os_focused=%%", mfocus.is_focused_window());
             restore_if_minimized();
             window_make_focused_impl();
-            //if (!is_focused_window)
+            //if (!mfocus.is_focused_window())
             //{
             //    window_make_focused_impl();
             //}
@@ -3838,16 +3854,16 @@ namespace netxs::gui
         void window_pass_focus()
         {
             if constexpr (debug_foci) log("window_pass_focus(): master.hWnd=%%", utf::to_hex_0x(master.hWnd));
-            auto focus_group = mfocus.full_erase_and_copy((ui32)master.hWnd);
-            if (is_focused_window)
+            auto [focus_group, os_focused] = mfocus.full_erase_and_copy((ui32)master.hWnd);
+            if (os_focused)
             {
                 mouse_release();
             }
-            if constexpr (debug_foci) log("  focus_group.size()=%% is_focused_window=%%", focus_group.size(), is_focused_window);
+            if constexpr (debug_foci) log("  focus_group.size()=%% os_focused=%%", focus_group.size(), os_focused);
             if (focus_group.size())
             {
                 send_main_focus(focus_group, faux); // Update neighbors.
-                if (is_focused_window) // Handoff OS focus to the new focus owner.
+                if (os_focused) // Handoff OS focus to the new focus owner.
                 {
                     auto new_focus_owner = focus_group.back();
                     if constexpr (debug_foci) log("  Handoff OS focus to the new focus owner ", utf::to_hex_0x(new_focus_owner));
@@ -5096,11 +5112,12 @@ namespace netxs::gui
                     }
                     if (target_list.size())
                     {
-                        if (!is_focused_window && local_target != target_list.back() && mouse_captured())
+                        auto os_focused = mfocus.is_focused_window();
+                        if (!os_focused && local_target != target_list.back() && mouse_captured())
                         {
                             mouse_release();
                         }
-                        if (is_focused_window && target_list.size() && local_target != target_list.back()) // xwl: Ctrl+Click instantly makes window focused.
+                        if (os_focused && target_list.size() && local_target != target_list.back()) // xwl: Ctrl+Click instantly makes window focused.
                         {
                             for (auto& t : target_list)
                             {
@@ -5214,7 +5231,6 @@ namespace netxs::gui
                 auto new_focused_id = window_get_focused(); // Sometimes we have an unexpected focus state on win32.
                 log(ansi::clr(yellowlt, utf::fprint("focus_event: new_focus_state=%% focused_id=%%", new_focus_state, utf::to_hex_0x(new_focused_id), new_focus_state != (new_focused_id == master.hWnd) ? ansi::clr(redlt, " unexpected focus state!") : ""s)));
             }
-            is_focused_window = new_focus_state;
             auto [switched, was_unfocused] = mfocus.changed_os_focus(new_focus_state, focus_group_copy);
             if (switched) // All focus operations must be enqueued.
             {
@@ -6189,12 +6205,6 @@ namespace netxs::gui
             ::GetKeyboardState(vkstat.data()); // Sync with thread kb state.
             //log("\tvkey=", utf::to_hex(virtcod), " pressed=", keystat, " scancod=", scancod);
             if constexpr (debugmode) log(" toWIDE.size=%% toWIDE=%% key_type=%%", toWIDE.size(), ansi::hi(utf::debase<faux, faux>(utf::to_utf(toWIDE))), keytype);
-            if (!mfocus.focused()) // ::PeekMessageW() could call wind_proc() inside for any non queued msgs like wind_proc(WM_KILLFOCUS).
-            {
-                if constexpr (debug_foci) log(ansi::clr(cyanlt, utf::fprint("  _keybd_read_input(): mfocus.focused()=%%", mfocus.focused())));
-                toWIDE.clear();
-                return faux;
-            }
 
             keybd_sync_shift(faux); // Shift must be checked on any key event.
             if (virtcod == vkey::shift)
@@ -6400,8 +6410,8 @@ namespace netxs::gui
             {
                 //log("\twinmsg=", utf::to_hex(winmsg.message), " coor=", twod{ winmsg.pt.x, winmsg.pt.y }, " wP=", utf::to_hex(winmsg.wParam), " lP=", utf::to_hex(winmsg.lParam), " hwnd=", utf::to_hex(winmsg.hwnd));
                 //if (winmsg.message == 0xC060) keybd_sync_state(); // Unstick the Win key when switching to the same keyboard layout using Win+Space.
-                if (is_focused_window && (winmsg.message == WM_KEYDOWN    || winmsg.message == WM_KEYUP || // Ignore all kb events in unfocused state.
-                                          winmsg.message == WM_SYSKEYDOWN || winmsg.message == WM_SYSKEYUP))
+                if (winmsg.message == WM_KEYDOWN    || winmsg.message == WM_KEYUP ||
+                    winmsg.message == WM_SYSKEYDOWN || winmsg.message == WM_SYSKEYUP)
                 {
                     _keybd_read_input();
                     sys_command(syscmd::update);
@@ -8947,7 +8957,8 @@ namespace netxs::gui
                                     auto active_window = netxs::start_lifetime_as<ui32>(payload.data());
                                     if constexpr (debugmode) log("%%  Got reply: refocus: active_window=0x%% seq=%%", prompt::x11, utf::to_hex(active_window), reply.sequence);
                                     auto our_resource_id = session.is_our_resource_id(active_window);
-                                    auto focus_changed = is_focused_window == !our_resource_id;
+                                    auto os_focused = mfocus.is_focused_window();
+                                    auto focus_changed = os_focused == !our_resource_id;
                                     if (focus_changed)
                                     {
                                         auto focused = !!our_resource_id;
@@ -9265,7 +9276,7 @@ namespace netxs::gui
                     });
                     continue;
                 }
-                //else if (type == session.xkb_first_event && is_focused_window) // XKB Notify.
+                //else if (type == session.xkb_first_event && mfocus.is_focused_window()) // XKB Notify.
                 //{
                 //    auto xkb_ev = netxs::start_lifetime_as<x11::req::xkb::event::any>(read_buffer.data());
                 //    if (xkb_ev.xkb_type == x11::req::xkb::event::MapNotify) // Layout changed.
@@ -9644,10 +9655,13 @@ namespace netxs::gui
                         {
                             return true;
                         }
-                        else if (ontop_state && !is_focused_window && is_pressed && (button_id <= 3 || button_id >= 8/*exclude mouse wheel*/)) // Forward the input focus to our main window.
+                        else if (ontop_state && is_pressed && (button_id <= 3 || button_id >= 8/*exclude mouse wheel*/)) // Forward the input focus to our main window.
                         {
-                            if constexpr (debugmode) log(ansi::clr(tint::greenlt, utf::fprint("  Try to set focus by mouse click")));
-                            _set_focus((ui32)master.wm_hWnd, m.event); // m.event == master.fg_hWnd
+                            if (!mfocus.is_focused_window())
+                            {
+                                if constexpr (debugmode) log(ansi::clr(tint::greenlt, utf::fprint("  Try to set focus by mouse click")));
+                                _set_focus((ui32)master.wm_hWnd, m.event); // m.event == master.fg_hWnd
+                            }
                         }
                         if (is_pressed && !moved) // Sync mouse position before any click (click on unfocused window).
                         {
@@ -9752,12 +9766,12 @@ namespace netxs::gui
                         utf::to_hex(f.root_window_id), utf::to_hex(f.event_window_id), utf::to_hex(f.child_window_id),
                         f.sourceid, session.input_devices[f.sourceid].name, utf::to_hex(f.mods.effective), utf::to_hex(f.mods.locked), (si32)focused, (si32)f.group.effective);
                     _set_keyboard_led_state(f.mods.effective); // Sync CapsLock/NumLock/ScrollLock.
-                    if (focused != is_focused_window)
+                    if (focused != mfocus.is_focused_window())
                     {
                         if constexpr (debugmode) log(ansi::clr(tint::greenlt, utf::fprint("  Focus changed2: focused=%%", focused)));
                         if (focused)
                         {
-                            is_focused_window = focused; //todo unify (is_focused_window is set inside the focus_event())
+                            mfocus.set_os_focused(focused); //todo unify (is_focused_window is set inside the focus_event())
                             restore_if_minimized();
                         }
                         else
