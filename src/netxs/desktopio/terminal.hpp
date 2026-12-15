@@ -6803,7 +6803,7 @@ namespace netxs::ui
                     upmid = selection_coor_to_grip(coor, grip::base);
                     dnmid = upmid;
                     auto& cell_run = batch.item_by_id(upmid.link);
-                    auto start = screen_to_offset(cell_run, upmid.coor);
+                    auto start = std::clamp(screen_to_offset(cell_run, upmid.coor), 0, cell_run.length() - 1);
                     auto offup = cell_run.word<feed::rev>(start);
                     auto offdn = cell_run.word<feed::fwd>(start);
                     upmid.coor = offset_to_screen(cell_run, offup);
@@ -6919,7 +6919,7 @@ namespace netxs::ui
                     dnmid = upmid;
                     auto curit = batch.iter_by_id(upmid.link);
                     auto& cell_run = *curit;
-                    auto start = screen_to_offset(cell_run, upmid.coor);
+                    auto start = std::clamp(screen_to_offset(cell_run, upmid.coor), 0, cell_run.length() - 1);
                     auto group = 0xFF & (cell_run.empty() ? cell_run.link() : cell_run.at(start).link()); // The semantic marker is placed in the low byte of the identifier.
                     auto check = [&](auto& c){ return (c.link() & 0xFF) != group; };
                     if (!group) // Semantic markers are not used.
