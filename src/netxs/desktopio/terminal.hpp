@@ -3979,10 +3979,7 @@ namespace netxs::ui
                 batch.invite(0, deco{}.wrp(boss.defcfg.def_wrpmod == wrap::on), cell{}); // At least one line must exist.
                 batch.set_width(1);
                 index_rebuild();
-
-                auto c = cell{ '\0' }.fgc(boss.defcfg.def_fcolor).bgc(boss.defcfg.def_bcolor).link(boss.id);
-                boss.defclr = c;
-                parser::brush.txt('\0').link(boss.id);
+                parser::brush.txt('\0');
             }
             si32 get_size() const override { return batch.size;     }
             si32 get_peak() const override { return batch.peak - 1; }
@@ -5043,7 +5040,7 @@ namespace netxs::ui
                         mapln.width = panel.x;
                         coord.x = panel.x;
                     }
-                    curln.grow_to(batch.caret, brush.spare.dry());
+                    curln.grow_to(batch.caret, parser::brush.spare.dry().link(parser::brush.link()));
                 }
 
                 batch.recalc(curln, old_state);
@@ -5966,7 +5963,7 @@ namespace netxs::ui
             {
                 assert(test_futures());
 
-                auto blank = brush.dry().link(parser::brush.link());
+                auto blank = parser::brush.dry().link(parser::brush.link());
                 auto clear = [&](twod coor)
                 {
                     auto& from = index[coor.y];
@@ -6067,7 +6064,7 @@ namespace netxs::ui
             // scroll_buf: Clear all lines from the viewport top line to the current line.
             void del_above() override
             {
-                auto blank = brush.dry(); // Like in altbuf.
+                auto blank = parser::brush.dry().link(parser::brush.link()); // Like in altbuf.
                 auto clear = [&](twod from)
                 {
                     auto head = index.begin();
@@ -6803,7 +6800,7 @@ namespace netxs::ui
                     upmid = selection_coor_to_grip(coor, grip::base);
                     dnmid = upmid;
                     auto& cell_run = batch.item_by_id(upmid.link);
-                    auto start = std::clamp(screen_to_offset(cell_run, upmid.coor), 0, cell_run.length() - 1);
+                    auto start = std::clamp(screen_to_offset(cell_run, upmid.coor), 0, std::max(0, cell_run.length() - 1));
                     auto offup = cell_run.word<feed::rev>(start);
                     auto offdn = cell_run.word<feed::fwd>(start);
                     upmid.coor = offset_to_screen(cell_run, offup);
@@ -6919,7 +6916,7 @@ namespace netxs::ui
                     dnmid = upmid;
                     auto curit = batch.iter_by_id(upmid.link);
                     auto& cell_run = *curit;
-                    auto start = std::clamp(screen_to_offset(cell_run, upmid.coor), 0, cell_run.length() - 1);
+                    auto start = std::clamp(screen_to_offset(cell_run, upmid.coor), 0, std::max(0, cell_run.length() - 1));
                     auto group = 0xFF & (cell_run.empty() ? cell_run.link() : cell_run.at(start).link()); // The semantic marker is placed in the low byte of the identifier.
                     auto check = [&](auto& c){ return (c.link() & 0xFF) != group; };
                     if (!group) // Semantic markers are not used.
@@ -8481,6 +8478,8 @@ namespace netxs::ui
             auto& console = *target;
             auto new_id = type | (console.brush.link() & ~0xFF);
             console.brush.link(new_id);
+            console.brush.spare.link(new_id);
+            console.brush.fresh.link(new_id);
             if (io_log) log("\tOSC %% semantic marker: %type%", ansi::osc_semantic_fx, type);
         }
         // term: Terminal notification (OSC 9).
@@ -9593,7 +9592,7 @@ namespace netxs::ui
         void setdef()
         {
             auto& console = *target;
-            defclr.txt('\0').fgc(defcfg.def_fcolor).bgc(defcfg.def_bcolor).link(base::id);
+            defclr.txt('\0').fgc(defcfg.def_fcolor).bgc(defcfg.def_bcolor);
             console.parser::brush.reset();
             console.parser::style.reset();
             console.parser::style.wrp(defcfg.def_wrpmod);
@@ -10024,22 +10023,14 @@ namespace netxs::ui
         void set_bg_color(argb bg)
         {
             auto& console = *target;
-            auto brush = defclr;
-            brush.bgc(bg);
-            brush.link(base::id);
-            defclr = brush;
-            brush.link(console.brush.link());
+            defclr.bgc(bg);
             console.brush.bgc(argb::transparent);
             base::signal(tier::release, terminal::events::colors::bg, bg);
         }
         void set_fg_color(argb fg)
         {
             auto& console = *target;
-            auto brush = defclr;
-            brush.fgc(fg);
-            brush.link(base::id);
-            defclr = brush;
-            brush.link(console.brush.link());
+            defclr.fgc(fg);
             console.brush.fgc(argb::transparent);
             base::signal(tier::release, terminal::events::colors::fg, fg);
         }
@@ -10424,6 +10415,7 @@ namespace netxs::ui
               ftrack{ *this },
               wtrack{ *this },
               ctrack{ *this },
+              defclr{ cell{ '\0' }.fgc(defcfg.def_fcolor).bgc(defcfg.def_bcolor).link(base::id) },
               follow{ 0, 1 },
               insmod{ faux },
               decckm{ faux },
