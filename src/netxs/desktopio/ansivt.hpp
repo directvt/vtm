@@ -1911,6 +1911,7 @@ namespace netxs::ansi
         template<bool ResetStyle = true>
         void reset(cell c = {})
         {
+            c.link(brush.link());
             brush.reset(c);
             if constexpr (ResetStyle)
             {
