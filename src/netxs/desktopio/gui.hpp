@@ -4026,6 +4026,7 @@ namespace netxs::gui
             {
                 window_pass_focus();
                 do_drop_focus();
+                mouse_leave(); // x11: hover_off is not triggered upon minimization on x11.
                 for (auto& l : layers)
                 {
                     auto& s = l.get();
