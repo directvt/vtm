@@ -9789,6 +9789,7 @@ namespace netxs::gui
                         else
                         {
                             recv_buffers.clear();
+                            mouse_release();
                         }
                         focus_event(focused);
                     }
