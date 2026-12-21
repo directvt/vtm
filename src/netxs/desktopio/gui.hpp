@@ -6835,21 +6835,22 @@ namespace netxs::gui
         }
         void focus_enqueue(bool new_state)
         {
-            if constexpr (debug_foci) log("focus_enqueue: %% state=%%", ipc::str(ipc::wmsg_focus), new_state);
             keybd_read_vkstat(); // It must be called on the current thread.
+            if constexpr (debug_foci) log("focus_enqueue: %% state=%% ctrl_pressed()=%%", ipc::str(ipc::wmsg_focus), new_state, ctrl_pressed());
             if (!new_state)
             {
                 keybd_reset_deadkey(); // Force reset deadkey state if it is. Windows doesn't reset deadkey state when refocusing but all other platforms do.
+                mouse_release(); // Reset our capture state to ensure reliable re-capture.
             }
-            activated_by_ctrl_click = true; // To ignore mouse click until refocus be handled from queue.
+            else if (ctrl_pressed()) // Case where the mouse hovers over the next group focused window.
+            {
+                mouse_capture(by::keybd); // ReCapture mouse if Ctrl modifier is pressed (to catch Ctrl+AnyClick outside the window).
+            }
+            activated_by_ctrl_click = !(mfocus.is_os_focused() && mfocus.focused()); // To ignore mouse click until refocus be handled from queue.
             if (mfocus.try_set_os_focused(new_state, window_get_focused())) // Repost if not refocused.
             {
                 if constexpr (debug_foci) log("  do focus event repost...");
                 window_post_command(master.hWnd, ipc::wmsg_focus, new_state);
-            }
-            else if (new_state && ctrl_pressed()) // Case where the mouse hovers over the next group focused window.
-            {
-                mouse_capture(by::keybd); // ReCapture mouse if Ctrl modifier is pressed (to catch Ctrl+AnyClick outside the window).
             }
         }
         rect window_get_fs_area(rect window_area)
