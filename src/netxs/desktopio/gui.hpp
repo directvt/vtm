@@ -3113,7 +3113,6 @@ namespace netxs::gui
         {
             #define ipc_t \
             X(drop_focus) /* Order to drop any focus.              */ \
-            /*X(take_focus)  Order to take OS focus.               */ \
             X(main_focus) /* Advertise OS focus owner.             */ \
             X(solo_focus) /* Set solo focus.                       */ \
             X(pass_focus) /* Handoff os focus to the neighbors.    */ \
@@ -3542,10 +3541,6 @@ namespace netxs::gui
                     {
                         owner.base::signal(tier::request, input::events::focus::add, { .gear_id = f.gear_id, .focus_type = f.focus_type });
                     }
-                    //else
-                    //{
-                    //    owner.window_post_command(ipc::take_focus);
-                    //}
                     if (f.focus_type == solo::on && !owner.ctrl_pressed()) // Set solo focus.
                     {
                         owner.window_post_command(ipc::solo_focus); // Request to drop all parallel foci.
@@ -3800,7 +3795,6 @@ namespace netxs::gui
         virtual void window_shutdown() = 0;
         virtual void window_cleanup() = 0;
         virtual void window_make_foreground(ui32 target_id) = 0;
-        virtual void window_make_focused_impl() = 0;
         virtual void window_make_exposed() = 0;
         virtual void window_make_topmost(bool) = 0;
         virtual void window_focus_updated() {}
@@ -3810,11 +3804,6 @@ namespace netxs::gui
         virtual void clipboard_get(input::clipdata& /*clipdata*/) {}
         virtual void sync_os_settings() = 0;
 
-        void window_make_focused()
-        {
-            if constexpr (debug_foci) log("WM_ACTIVATEAPP: window_make_focused() os_focused=%% window_get_focused()=%%", mfocus.is_os_focused(), utf::to_hex_0x(master.hWnd));
-            window_make_focused_impl();
-        }
         void window_pass_focus()
         {
             if constexpr (debug_foci) log("window_pass_focus(): master.hWnd=%%", utf::to_hex_0x(master.hWnd));
@@ -5177,11 +5166,6 @@ namespace netxs::gui
                     }
                 }
             }
-            //else if (command == ipc::take_focus)
-            //{
-            //    if constexpr (debug_foci) log(ansi::clr(greenlt, " ipc::take_focus"));
-            //    window_make_focused();
-            //}
             else if (command == ipc::expose_win)
             {
                 window_make_exposed();
@@ -6665,9 +6649,13 @@ namespace netxs::gui
                 return faux; // The event is not processed.
             }
         }
-        void window_make_focused_impl()  { ::SetFocus((HWND)master.hWnd); } // Calls WM_KILLFOCOS(prev) + WM_ACTIVATEAPP(next) + WM_SETFOCUS(next).
         void window_make_exposed()       { ::SetWindowPos((HWND)master.hWnd, HWND_TOP, 0, 0, 0, 0, SWP_NOSENDCHANGING | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS); }     // SWP_ASYNCWINDOWPOS to avoid a deadlock if windproc is busy.
         void window_make_topmost(bool s) { ontop_state = s; ::SetWindowPos((HWND)master.hWnd, s ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS); } //
+        void window_make_focused()
+        {
+            if constexpr (debug_foci) log("WM_ACTIVATEAPP: window_make_focused() os_focused=%% window_get_focused()=%%", mfocus.is_os_focused(), utf::to_hex_0x(master.hWnd));
+            ::SetFocus((HWND)master.hWnd); // Calls WM_KILLFOCOS(prev) + WM_ACTIVATEAPP(next) + WM_SETFOCUS(next).
+        }
         void window_make_foreground(ui32 target_id) //::AllowSetForegroundWindow(ASFW_ANY); } // Neither ::SetFocus() nor ::SetActiveWindow() can switch focus immediately.
         {
             ::SetForegroundWindow((HWND)(arch)target_id);
@@ -8585,27 +8573,6 @@ namespace netxs::gui
             auto focused_window_id = session.sync_get_input_focus();
             return focused_window_id;
         }
-        void window_make_focused_impl()
-        {
-            //window_make_foreground((ui32)master.hWnd);
-            //_set_focus((ui32)master.wm_hWnd);
-            //todo
-            //if constexpr (debugmode)
-            //{
-            //    log("Try to set input focus");
-            //    session.sendrq(x11::req::set_input_focus{ .window_id = (ui32)master.wm_hWnd, .time = last_x11_timestamp }, {}, [&](auto& ev, view /*payload*/)
-            //    {
-            //        if (ev.type == x11::event::Error)
-            //        {
-            //            log("Failed to set focus");
-            //        }
-            //    });
-            //}
-            //else
-            //{
-            //    session.sendrq(x11::req::set_input_focus{ .window_id = (ui32)master.wm_hWnd, .time = last_x11_timestamp });
-            //}
-        }
         void window_make_exposed()
         {
             _window_make_exposed();
@@ -9849,7 +9816,6 @@ namespace netxs::gui
         void window_post_command(arch /*target*/, si32 /*command*/, arch /*lParam*/ = {}) {}
         cont window_recv_command(arch /*lParam*/) { return cont{}; }
         void window_make_foreground(ui32 /*target_id*/) {}
-        void window_make_focused_impl() {}
         void window_make_exposed() {}
         void window_make_topmost(bool) {}
         ui32 window_get_focused() {}
