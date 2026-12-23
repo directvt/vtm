@@ -665,6 +665,8 @@ Standard object names
 |                 |                          | `vtm.terminal.ClipboardFormat() -> int`            | Get the current terminal text selection copy format.
 |                 |                          | `vtm.terminal.SelectionForm(int n)`                | Set selection form. n=0: linear form; n=1: boxed form.
 |                 |                          | `vtm.terminal.SelectionForm() -> int`              | Get the current selection form.
+|                 |                          | `vtm.terminal.SelectionTrim(int n)`                | Set the trimming mode for the copied text. n=0: leave unchanged; n=1: remove trailing spaces.
+|                 |                          | `vtm.terminal.SelectionTrim() -> int`              | Get the trimming mode for the copied text.
 |                 |                          | `vtm.terminal.ClearSelection()`                    | Deselect a selection.
 |                 |                          | `vtm.terminal.OneShotSelection()`                  | One-shot toggle to copy text while mouse tracking is active. Keep selection if `Ctrl` key is pressed.
 |                 |                          | `vtm.terminal.UndoReadline()`                      | (Win32 Cooked/ENABLE_LINE_INPUT mode only) Discard the last input.
@@ -891,13 +893,13 @@ Notes
         <regions=false/>  <!-- Highlight UI object boundaries for debugging. -->
     </debug>
     <clipboard>
-        <preview enabled=false size=80,25>  <!-- Clipboard preview (currently not implemented in GUI mode). -->
+        <preview enabled=false size=80,25>  <!-- Clipboard preview (deprecated: only available in TUI mode). -->
             <color fgc=whitelt bgc=bluedk/>
             <alpha=0xFF/>  <!-- Preview transparency (alpha). Only applies to ANSI, Rich, and HTML clipboard formats. -->
             <timeout=3s/>  <!-- Preview display duration. Set to zero to keep visible. -->
             <shadow=3  />  <!-- Preview shadow intensity (0-5). -->
         </preview>
-        <format="html"/>  <!-- Default clipboard format for captures: "text" | "ansi" | "rich" | "html" | "protected". -->
+        <format="html"/>  <!-- Default clipboard format for window snapshots: "text" | "ansi" | "rich" | "html" | "protected". -->
     </clipboard>
     <colors>  <!-- Along with fgc, bgc, and txt, other SGR attributes (boolean) are supported: itc (italic), bld (bold), und (underline), inv (reverse), ovr (overline), and blk (blink). -->
         <window   fgc=whitelt   bgc= #404040          />  <!-- Background color for unfocused windows. -->
@@ -1051,6 +1053,7 @@ Notes
         <selection>
             <mode=/Terminal/selection/mode/>  <!-- Default clipboard copy format: "text", "ansi", "rich", "html", "protected", or "none". -->
             <rect=/Terminal/selection/rect/>  <!-- Preferred selection form: true (Rectangular/Block), false (Linear). -->
+            <trim=/Terminal/selection/trim/>  <!-- Trim trailing spaces or not (true/false). -->
         </selection>
         <atexit="auto"/>  <!-- Action to take after the last console process terminates:
                                 "auto":    Stay open and prompt if the exit code is non-zero (default).
@@ -1198,6 +1201,7 @@ Notes
             <script=TerminalClipboardWipe              on=""                     />
             <script=TerminalClipboardFormat            on=""                     />
             <script=TerminalSelectionForm              on=""                     />
+            <script=TerminalSelectionTrim              on=""                     />
             <script=TerminalSelectionOneShot           on=""                     />
             <script=TerminalUndo                       on=""                     />
             <script=TerminalRedo                       on=""                     />
@@ -1956,6 +1960,7 @@ Notes
     <selection>
         <mode="text"/>  <!-- Clipboard copy format: "text", "ansi", "rich", "html", "protected", "none". -->
         <rect=false/>   <!-- Preferred selection form: true (Rectangular), false (Linear). -->
+        <trim=true/>    <!-- Trim trailing spaces. -->
     </selection>
 </Terminal>
 
@@ -2061,6 +2066,7 @@ Notes
     <TerminalClipboardWipe             ="vtm.terminal.ClearClipboard();"/>             <!-- Clear the clipboard. -->
     <TerminalClipboardFormat           ="vtm.terminal.ClipboardFormat((vtm.terminal.ClipboardFormat() + 1) % 6);"/>  <!-- Toggle the clipboard copy format. 0: Disabled; 1: Plaintext; 2: ANSI; 3: RTF; 4: HTML; 5: Protected. -->
     <TerminalSelectionForm             ="vtm.terminal.SelectionForm(vtm.terminal.SelectionForm()==1 and 0 or 1);"/>  <!-- Toggle between linear and rectangular selection modes. 0: Linear; 1: Rectangular (Block). -->
+    <TerminalSelectionTrim             ="vtm.terminal.SelectionTrim(vtm.terminal.SelectionTrim()==1 and 0 or 1);"/>  <!-- Toggle the trimming mode for the copied text. -->
     <TerminalSelectionCancel           ="vtm.terminal.ClearSelection();"/>             <!-- Clear the current selection. -->
     <TerminalSelectionOneShot          ="vtm.terminal.OneShotSelection();"/>           <!-- One-shot toggle to copy text while mouse tracking is active. Selection is preserved if the 'Ctrl' key is held. -->
     <TerminalUndo                      ="vtm.terminal.UndoReadline();"/>               <!-- (Win32 Cooked mode only) Discard the last input. -->

@@ -808,6 +808,7 @@ Hotkey                       | Description
             <item label="  PrnScr  "        script=OnLeftClick | TerminalCopyViewport               />
             <item label="  Deselect  "      script=OnLeftClick | TerminalSelectionCancel            />
             <item label="  SelectionForm  " script=OnLeftClick | TerminalSelectionForm              />
+            <item label="  SelectionTrim  " script=OnLeftClick | TerminalSelectionTrim              />
             <item label="  Copy  "          script=OnLeftClick | TerminalCopySelection              />
             <item label="  Paste  "         script=OnLeftClick | TerminalClipboardPaste             />
             <item label="  Wipe  "          script=OnLeftClick | TerminalClipboardWipe              />
@@ -866,6 +867,7 @@ Hotkey                       | Description
             <script=TerminalClipboardWipe              on=""                     />
             <script=TerminalClipboardFormat            on=""                     />
             <script=TerminalSelectionForm              on=""                     />
+            <script=TerminalSelectionTrim              on=""                     />
             <script=TerminalSelectionOneShot           on=""                     />
             <script=TerminalUndo                       on=""                     />
             <script=TerminalRedo                       on=""                     />

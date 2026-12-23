@@ -15,6 +15,7 @@ namespace netxs::events::userland
             EVENT_XS( selmod,  si32 ),
             EVENT_XS( onesht,  si32 ),
             EVENT_XS( selalt,  si32 ),
+            EVENT_XS( selspc,  si32 ),
             EVENT_XS( rawkbd,  si32 ),
             EVENT_XS( reset ,  si32 ), // release: Scrollback buffer reset.
             GROUP_XS( toggle,  si32 ),
@@ -117,6 +118,7 @@ namespace netxs::ui
             X(ClearClipboard       ) /* */ \
             X(ClipboardFormat      ) /* */ \
             X(SelectionForm        ) /* Linear/Rectangular */ \
+            X(SelectionTrim        ) /* Trim trailing spaces */ \
             X(ClearSelection       ) /* */ \
             X(OneShotSelection     ) /* One-shot toggle to copy text while mouse tracking is active */ \
             X(UndoReadline         ) /* Undo for cooked read on win32 */ \
@@ -183,6 +185,7 @@ namespace netxs::ui
                     togglejet,
                     togglesel,
                     toggleselalt,
+                    toggleselspc,
                     restart,
                     sighup,
                     undo,
@@ -244,6 +247,7 @@ namespace netxs::ui
             si32 def_selmod;
             si32 def_cursor;
             bool def_selalt;
+            bool def_selspc;
             bool def_cur_on;
             bool resetonkey;
             bool resetonout;
@@ -316,6 +320,7 @@ namespace netxs::ui
                 def_border = std::max(0, config.settings::take("/config/terminal/border",                     si32{ 0 }    ));
                 def_selmod =             config.settings::take("/config/terminal/selection/mode",             mime::textonly, xml::options::format);
                 def_selalt =             config.settings::take("/config/terminal/selection/rect",             faux);
+                def_selspc =             config.settings::take("/config/terminal/selection/trim",             true);
                 def_cur_on =             config.settings::take("/config/cursor/show",                     true);
                 def_cursor =             config.settings::take("/config/cursor/style",                    text_cursor::I_bar, xml::options::cursor);
                 def_curclr =             config.settings::take("/config/cursor/color",                    cell{});
@@ -8261,6 +8266,7 @@ namespace netxs::ui
         bool       styled; // term: Line style reporting.
         bool       io_log; // term: Stdio logging.
         bool       selalt; // term: Selection form (rectangular/linear).
+        bool       selspc; // term: Trim trailing spaces when copy selection.
         flag       resume; // term: Restart scheduled.
         flag       forced; // term: Forced shutdown.
         si32       selmod; // term: Selection mode.
@@ -9663,6 +9669,12 @@ namespace netxs::ui
             base::signal(tier::release, e2::form::draggable::left, selection_passed());
             base::signal(tier::release, terminal::events::selalt, selalt);
         }
+        // term: Set selection trimming mode.
+        void selection_selspc(bool trim_on_copy)
+        {
+            selspc = trim_on_copy;
+            base::signal(tier::release, terminal::events::selspc, selspc);
+        }
         // term: Set the next selection mode.
         void selection_selmod()
         {
@@ -9755,6 +9767,10 @@ namespace netxs::ui
         auto copy(hids& gear)
         {
             auto data = target->selection_pickup(selmod);
+            if (selspc)
+            {
+                utf::trim_spaces(data);
+            }
             if (data.size())
             {
                 _copy(gear, data);
@@ -10069,6 +10085,10 @@ namespace netxs::ui
         void set_selalt(bool boxed)
         {
             selection_selalt(boxed);
+        }
+        void set_selspc(bool trim_on_copy)
+        {
+            selection_selspc(trim_on_copy);
         }
         void set_log(bool state)
         {
@@ -10427,6 +10447,7 @@ namespace netxs::ui
               styled{ faux },
               io_log{ defcfg.def_io_log },
               selalt{ defcfg.def_selalt },
+              selspc{ defcfg.def_selspc },
               resume{ faux },
               forced{ faux },
               selmod{ defcfg.def_selmod },
@@ -10661,6 +10682,22 @@ namespace netxs::ui
                                                         {
                                                             auto state = luafx.get_args_or(1, si32{ 0 });
                                                             set_selalt(state);
+                                                            luafx.set_return();
+                                                        }
+                                                    }},
+                { methods::SelectionTrim,           [&]
+                                                    {
+                                                        luafx.run_with_gear_wo_return([&](auto& gear){ gear.set_handled(); });
+                                                        auto args_count = luafx.args_count();
+                                                        if (!args_count)
+                                                        {
+                                                            auto state = (si32)selspc;
+                                                            luafx.set_return(state);
+                                                        }
+                                                        else
+                                                        {
+                                                            auto state = luafx.get_args_or(1, si32{ 0 });
+                                                            set_selspc(state);
                                                             luafx.set_return();
                                                         }
                                                     }},

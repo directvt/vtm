@@ -2415,7 +2415,37 @@ namespace netxs::utf
         utf::trim_back(utf8, while_any_of);
         return temp.substr(utf8.size());
     }
-
+    // utf: Trim trailing spaces in text block.
+    void trim_spaces(text& utf8)
+    {
+        auto data = utf8.data();
+        auto size = utf8.size();
+        auto w = 0_sz;
+        auto chunk_start = 0_sz;
+        while (chunk_start < size)
+        {
+            auto found = (char const*)std::memchr(data + chunk_start, '\n', size - chunk_start);
+            auto nl_pos = found ? (size_t)(found - data) : size;
+            auto line_end = nl_pos;
+            auto has_crlf = nl_pos > chunk_start && data[nl_pos - 1] == '\r';
+            if (has_crlf) --line_end;
+            while (line_end > chunk_start && data[line_end - 1] == ' ')
+            {
+                --line_end;
+            }
+            auto text_len = line_end - chunk_start;
+            if (w != chunk_start && text_len)
+            {
+                std::memmove(data + w, data + chunk_start, text_len);
+            }
+            w += text_len;
+            if (nl_pos == size) break;
+            if (has_crlf) data[w++] = '\r';
+            data[w++] = '\n';
+            chunk_start = nl_pos + 1;
+        }
+        utf8.resize(w);
+    }
     // utf: Return front-trimmed copy of utf8.
     auto get_trimmed_front(view utf8, char c = ' ')
     {
