@@ -446,12 +446,34 @@ namespace netxs::x11
                 si16 win_x;
                 si16 win_y;
                 ui16 mask;
-                ui16 pad2;
+                ui16 pad1;
+                ui32 pad2;
             };
             byte opcode = 38; // 38: QueryPointer.
             byte pad    = 0;
             ui16 length = 2;
             ui32 window_id;
+        };
+        struct translate_coords // Opcode 40 (TranslateCoordinates).
+        {
+            struct reply
+            {
+                byte type;
+                byte same_screen;
+                ui16 sequence;
+                ui32 length;
+                ui32 dst_window;
+                si16 dst_x;
+                si16 dst_y;
+                ui32 pad[4];
+            };
+            byte opcode = 40; // TranslateCoordinates
+            byte pad    = 0;
+            ui16 length = 4;
+            ui32 src_window;
+            ui32 dst_window;
+            si16 src_x  = 0;
+            si16 src_y  = 0;
         };
         struct set_input_focus // Opcode 42 (set input focus).
         {
@@ -1995,6 +2017,7 @@ namespace netxs::x11
         std::vector<format>                   pixmap_formats; // format * number_of_formats = pixmap_formats
         std::vector<screen>                   roots;          // screen * number_of_screens = roots (always a multiple of 4)
         ui32                                  root_window_id = 0;
+        ui32                                  wm_window_id = 0;
 
         ui32                                  argb_visual32_id = 0;
         ui32                                  argb_colormap_id = 0;
@@ -2013,6 +2036,7 @@ namespace netxs::x11
         ui32                                  atom_wm_normal_hints = 0;
         ui32                                  atom_wm_size_hints = 0;
         ui32                                  atom_wm_class = 0;
+        ui32                                  atom_wm_state = 0;
         ui32                                  atom_wm_change_state = 0; // WM_CHANGE_STATE
 
         ui32                                  atom_motif_wm_hints = 0; // Disable decoractions.
@@ -2278,7 +2302,7 @@ namespace netxs::x11
                 read_buffer.resize(32 + extra_data_size);
                 x11connection->recv_all(read_buffer.data() + 32, extra_data_size); // Blocking call.
             }
-            if constexpr (debugmode) log("%%seq=%%", prompt::x11, r.sequence);
+            //if constexpr (debugmode) log("%%seq=%%", prompt::x11, r.sequence);
             if (r.callback)
             {
                 r.callback(ev, read_buffer);
@@ -2574,7 +2598,7 @@ namespace netxs::x11
             // Mark our windows.
             accum(b, x11::req::change_property{ .window_id = (ui32)new_window_id,
                                                 .property  = atom_vtmx,
-                                                .type      = atom_cardinal }, 1);
+                                                .type      = atom_cardinal }, wm_window_id);
             // Disable decorations.
             if (!override_redirect)
             {
@@ -2758,6 +2782,7 @@ namespace netxs::x11
             atom_wm_normal_hints        = get_atom_id("WM_NORMAL_HINTS",  faux);
             atom_wm_size_hints          = get_atom_id("WM_SIZE_HINTS",    faux);
             atom_wm_class               = get_atom_id("WM_CLASS",         faux);
+            atom_wm_state               = get_atom_id("WM_STATE",         faux);
             atom_net_workarea           = get_atom_id("_NET_WORKAREA",    faux);
             atom_wm_protocols           = get_atom_id("WM_PROTOCOLS",            true);
             atom_wm_delete_window       = get_atom_id("WM_DELETE_WINDOW",        true);
@@ -2803,7 +2828,7 @@ namespace netxs::x11
             auto atom_name = text{};
             sync_buffer.clear();
             auto seq_num = syncrq(sync_buffer, x11::req::get_atom_name{ .atom = atom });
-            if constexpr (debugmode) log("get_atom_name: atom=0x%% seq=%%", utf::to_hex(atom), seq_num);
+            //if constexpr (debugmode) log("get_atom_name: atom=0x%% seq=%%", utf::to_hex(atom), seq_num);
             sync_x11connection->send(sync_buffer);
             auto ev = x11::event::any{};
             while (sync_x11connection->recv_all((char*)&ev, sizeof(ev)).size() == sizeof(ev))
@@ -2997,8 +3022,50 @@ namespace netxs::x11
                 if (ev.sequence == seq_num) break;
             }
             sync_buffer.clear();
-            if constexpr (debugmode) log(ansi::clr(yellowlt, utf::fprint("prop_type=%% (%%)", _get_atom_name(prop_type), prop_type)));
+            if constexpr (debugmode) log(ansi::clr(yellowlt, utf::fprint("prop_type=%% (%%)", prop_type ? _get_atom_name(prop_type) : "None", prop_type)));
             return prop_type;
+        }
+        auto sync_get_window_property_type(ui32 window_id, ui32 property_id)
+        {
+            auto lock = std::lock_guard{ sync_mutex };
+            return _sync_get_window_property_type(window_id, property_id);
+        }
+        auto sync_get_window_property(ui32 window_id, ui32 property_id, ui32 prop_type_id, bool remove, auto& dest_buffer)
+        {
+            auto lock = std::lock_guard{ sync_mutex };
+            return _sync_get_window_property(window_id, property_id, prop_type_id, remove, dest_buffer);
+        }
+        auto sync_get_input_focus()
+        {
+            auto lock = std::lock_guard{ sync_mutex };
+            auto focused_window_id = 0u;
+            sync_buffer.clear();
+            auto seq_num = syncrq(sync_buffer, x11::req::get_input_focus{});
+            sync_x11connection->send(sync_buffer);
+            sync_buffer.clear();
+            auto ev = x11::event::any{};
+            while (sync_x11connection->recv_all((char*)&ev, sizeof(ev)).size() == sizeof(ev))
+            {
+                auto type = ev.type & 0x7f;
+                if (_filter_errors(ev) && (type == x11::event::Reply || type == x11::event::GenericEvent))
+                {
+                    if (ev.length)
+                    {
+                        sync_buffer.assign(ev.length * sizeof(ui32), '\0');
+                        sync_x11connection->recv_all(sync_buffer.data(), sync_buffer.size());
+                    }
+                    if (ev.sequence == seq_num)
+                    {
+                        auto r = netxs::start_lifetime_as<x11::req::get_input_focus::reply>(ev);
+                        focused_window_id = r.focused_window_id;
+                        break;
+                    }
+                }
+                if (ev.sequence == seq_num) break;
+            }
+            sync_buffer.clear();
+            if constexpr (debugmode) log(ansi::clr(yellowlt, utf::fprint("sync_get_input_focus: focused_window_id=%%", utf::to_hex_0x(focused_window_id))));
+            return focused_window_id;
         }
         auto get_clipboard()
         {
@@ -3016,7 +3083,7 @@ namespace netxs::x11
                         aborted = true;
                         _syncrq(x11::req::change_property{ .window_id = sync_msg_window_id,
                                                            .property  = atom_vtmx,
-                                                           .type      = atom_cardinal }, 1);
+                                                           .type      = atom_cardinal }, wm_window_id);
                         break;
                     }
                     if (stop_token.stop_requested()) break;
@@ -3159,6 +3226,86 @@ namespace netxs::x11
             if constexpr (debugmode) log(ansi::clr(yellowlt, "exit from get_clipboard"));
             return clipdata;
         }
+        auto _get_sub_child(ui32 parent_win, twod root_coor)
+        {
+            auto child_win = 0u;
+            auto seq_num = syncrq(sync_buffer, x11::req::translate_coords{ .src_window = root_window_id,
+                                                                           .dst_window = parent_win,
+                                                                           .src_x      = (si16)root_coor.x,
+                                                                           .src_y      = (si16)root_coor.y });
+            sync_x11connection->send(sync_buffer);
+            sync_buffer.clear();
+            auto ev = x11::event::any{};
+            while (sync_x11connection->recv_all((char*)&ev, sizeof(ev)).size() == sizeof(ev))
+            {
+                auto type = ev.type & 0x7f;
+                if (_sync_filter_unexpected(ev) && type == x11::event::Reply && ev.sequence == seq_num)
+                {
+                    auto tc = netxs::start_lifetime_as<x11::req::translate_coords::reply>(ev);
+                    if constexpr (debugmode) log(ansi::clr(yellowlt, "subchild window translate_coords reply:",
+                        "\n\t dst_window=", utf::to_hex_0x(tc.dst_window),
+                        "\n\t dst_coords=", twod{ tc.dst_x, tc.dst_y }));
+                    child_win = tc.dst_window;
+                }
+                if (ev.sequence == seq_num) break;
+            }
+            return child_win;
+        }
+        auto sync_query_pointer() // Only windows with the VTMX property are supported; windows with or=1 do not receive the WM_STATE property.
+        {
+            auto lock = std::lock_guard{ sync_mutex };
+            auto window_id = 0u;
+            auto current_id = 0u;
+            auto root_coor = dot_00;
+            auto seq_num = syncrq(sync_buffer, x11::req::query_pointer{ .window_id = root_window_id });
+            sync_x11connection->send(sync_buffer);
+            sync_buffer.clear();
+            auto ev = x11::event::any{};
+            while (sync_x11connection->recv_all((char*)&ev, sizeof(ev)).size() == sizeof(ev))
+            {
+                auto type = ev.type & 0x7f;
+                if (_sync_filter_unexpected(ev) && type == x11::event::Reply && ev.sequence == seq_num)
+                {
+                    auto qp = netxs::start_lifetime_as<x11::req::query_pointer::reply>(ev);
+                    if constexpr (debugmode) log(ansi::clr(yellowlt, "query_pointer::reply:",
+                        "\n\t     same_screen: ", (si32)qp.same_screen,
+                        "\n\t  root_window_id: ", utf::to_hex(qp.root_window_id),
+                        "\n\t child_window_id: ", utf::to_hex(qp.child_window_id),
+                        "\n\t       root_coor: ", twod{ qp.root_x, qp.root_y },
+                        "\n\t        win_coor: ", twod{ qp.win_x, qp.win_y },
+                        "\n\t            mask: ", utf::to_bin(qp.mask)));
+                    current_id = qp.child_window_id;
+                    root_coor = twod{ qp.root_x, qp.root_y };
+                }
+                if (ev.sequence == seq_num) break;
+            }
+            if constexpr (debugmode) log(ansi::clr(yellowlt, utf::fprint("window under pointer=%%", utf::to_hex_0x(current_id))));
+            while (current_id && current_id != root_window_id)
+            {
+                //if (_sync_get_window_property_type(current_id, atom_vtmx)) // Check VTMX property to make sure it is vtm-aware window.
+                //{
+                //    window_id = current_id;
+                //    if constexpr (debugmode) log(ansi::clr(cyanlt, " client window found: ", utf::to_hex_0x(window_id)));
+                //    break;
+                //}
+                auto master_window_id = ui32{};
+                _sync_get_window_property(current_id, atom_vtmx, atom_cardinal, faux, master_window_id);
+                if (master_window_id) // Check VTMX property to make sure it is vtm-aware window.
+                {
+                    //window_id = current_id;
+                    window_id = master_window_id;
+                    if constexpr (debugmode) log(ansi::clr(cyanlt, " client window found: ", utf::to_hex_0x(window_id)));
+                    break;
+                }
+                else // Make one step down to follow the xprop logic.
+                {
+                    auto same = std::exchange(current_id, _get_sub_child(current_id, root_coor)) == current_id;
+                    if (same) break;
+                    if constexpr (debugmode) log(ansi::clr(yellowlt, " next window_id: ", utf::to_hex_0x(current_id)));
+                }
+            }
+            return window_id;
+        }
         auto enable_detectable_autorepeat()
         {
             sendrq<x11::req::xkb::per_client_flags>({ .major_opcode = xkb_major_opcode,
@@ -3273,6 +3420,17 @@ namespace netxs::x11
             sendrq<x11::req::change_window_attrs>({ .window_id = root_window_id },
                 x11::req::change_window_attrs::payload{ .event_mask = x11::event::mask::PropertyChange      // Track global input focus changes.
                                                                     | x11::event::mask::StructureNotify }); // Track root window size changes.
+            //auto event_mask_bits = 0u;
+            //event_mask_bits |= 1u << x11::req::xi2::event::RawButtonPress;
+            //event_mask_bits |= 1u << x11::req::xi2::event::RawButtonRelease;
+            //sendrq(x11::req::xi2::select_events{ .major_opcode = xi2_major_opcode,
+            //                                     .window_id    = root_window_id, },
+            //                                x11::req::xi2::select_events::payload
+            //                                {
+            //                                    .deviceid = x11::req::xi2::dev_type::all_master_devices,
+            //                                    .mask_len = 2,
+            //                                    .mask1    = event_mask_bits,
+            //                                });
         }
         auto sync_device_classes(ui16 num_classes, view& q)
         {
@@ -3317,6 +3475,7 @@ namespace netxs::x11
                         if (q.size() >= sizeof(x11::req::xi2::event::device_changed::button_class) + dynamic_payload_bytes)
                         {
                             auto state_ptr = btn_cls.state_mask_ptr(q.data());
+                            dev.pressed_buttons.clear();
                             dev.pressed_buttons.reserve(mask_words);
                             for (auto word_idx = 0u; word_idx < mask_words; ++word_idx)
                             {
@@ -3388,7 +3547,7 @@ namespace netxs::x11
                     {
                         auto reply = netxs::start_lifetime_as<x11::req::xi2::query_device::reply>(q.data());
                         q.remove_prefix(sizeof(ev));
-                        if constexpr (debugmode) log("Connected input devices: %%", reply.num_devices);
+                        if constexpr (debugmode) log("Input device count: %%", reply.num_devices);
                         if (reply.num_devices)
                         while (q)
                         {
@@ -3471,7 +3630,7 @@ namespace netxs::x11
                         // Mark our windows.
                         //syncrq<x11::req::change_property>({ .window_id = sync_msg_window_id,
                         //                                    .property  = atom_vtmx,
-                        //                                    .type      = atom_cardinal }, 1);
+                        //                                    .type      = atom_cardinal }, wm_window_id);
                         // Register as a parallel XKB client.
                         syncrq(x11::req::xkb::query_version{ .major_opcode = xkb_major_opcode });
                         buffer.resize(x11::recv_packet_size);
@@ -3484,6 +3643,11 @@ namespace netxs::x11
             }
             if constexpr (debugmode) log("Sync X11 connection: ", sync_x11connection.get());
             return !!sync_x11connection;
+        }
+        auto is_our_resource_id(ui32 id)
+        {
+            auto our_resource_id = (id & ~s.resource_id_mask) == s.resource_id_base;
+            return our_resource_id;
         }
     };
 

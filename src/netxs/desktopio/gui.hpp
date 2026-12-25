@@ -3072,7 +3072,6 @@ namespace netxs::gui
     {
         using grip = netxs::misc::szgrips;
         using s11n = netxs::directvt::binary::s11n;
-        using b256 = std::array<byte, 256>;
         using title = ui::pro::title;
         using focus = ui::pro::focus;
         using kmap = input::key::kmap;
@@ -3113,13 +3112,13 @@ namespace netxs::gui
         struct ipc
         {
             #define ipc_t \
-            X(make_offer) /* Make group focus offer on Ctrl+Click. */ \
             X(drop_focus) /* Order to drop any focus.              */ \
-            X(take_focus) /* Order to take OS focus.               */ \
             X(main_focus) /* Advertise OS focus owner.             */ \
             X(solo_focus) /* Set solo focus.                       */ \
-            X(sync_state) /* Sync keybd modifiers state with OS.   */ \
-            X(pass_state) /* Pass keybd modifiers state.           */ \
+            X(pass_focus) /* Handoff os focus to the neighbors.    */ \
+            X(join_focus) /* Join the window to the focus group.   */ \
+            X(free_focus) /* Drop the window from the focus group. */ \
+            X(wmsg_focus) /* System focus event (win32).           */ \
             X(pass_input) /* Pass keybd input.                     */ \
             X(expose_win) /* Order to expose window.               */ \
             X(make_ontop) /* Order to make window topmost.         */ \
@@ -3157,6 +3156,7 @@ namespace netxs::gui
         struct cont
         {
             si32  cmd;
+            byts  buf;
             void* ptr;
             ui32  len;
         };
@@ -3164,66 +3164,158 @@ namespace netxs::gui
         {
             using uset = std::unordered_set<ui32>;
             using sync = std::mutex;
-            sync mutex{}; // foci: Mutex.
-            uset group{}; // foci: Members.
-            ui32 owner{}; // foci: Leader id.
-            bool buson{}; // foci: Focus indication (bus) is on.
-            bool angel{}; // foci: Window is a member of the multi-focus group.
-            bool wheel{}; // foci: Window is a leader of the multi-focus group.
-            bool offer{}; // foci: Window just received a multi-focus offer.
 
-            void  insert(ui32 target) { auto lock = std::lock_guard{ mutex }; group.insert(target); }
-            void   erase(ui32 target) { auto lock = std::lock_guard{ mutex }; group.erase(target); }
-            bool   clear()            { auto lock = std::lock_guard{ mutex }; group.clear(); owner = {}; angel = faux; return std::exchange(buson, faux); }
-            auto    size()            { auto lock = std::lock_guard{ mutex }; return group.size(); }
-            auto    copy()            { auto lock = std::lock_guard{ mutex }; return std::vector<ui32>(group.begin(), group.end()); }
-            auto  active()            { auto lock = std::lock_guard{ mutex }; return wheel && group.size() > 1; }
-            bool focused()            { auto lock = std::lock_guard{ mutex }; return wheel || angel; }
-            auto is_idle()
+            sync mutex{}; // foci: Mutex.
+            uset group{}; // foci: Members including leader.
+            bool has_gear_focus{}; // foci: Window has gear focus (to prevent focus on hover an inactive member window).
+            bool os_focused{}; // foci: Master (wm) window has OS input focus.
+            ui32 owner{}; // foci: Our master window id.
+
+            void insert(ui32 target)
             {
                 auto lock = std::lock_guard{ mutex };
-                auto target_list = std::optional<std::vector<ui32>>{};
-                if (!wheel && buson && owner) target_list = std::vector<ui32>(group.begin(), group.end());
-                return target_list;
+                group.insert(target);
             }
-            auto set_solo(ui32 local_target)
+            bool any_focused()
             {
                 auto lock = std::lock_guard{ mutex };
-                auto copy = std::vector<ui32>(group.size());
-                std::copy_if(group.begin(), group.end(), copy.begin(), [&](auto t){ return t != local_target; });
-                group = { local_target };
-                angel = faux;
+                if (os_focused)
+                {
+                    group.insert(owner);
+                }
+                return !group.empty();
+            }
+            bool is_os_focused()
+            {
+                auto lock = std::lock_guard{ mutex };
+                return os_focused;
+            }
+            bool _refocus_inside_group(ui32 new_focused_id)
+            {
+                auto switch_inside_the_group = new_focused_id && std::ranges::find_if(group, [&](auto t){ return t == new_focused_id; }) != group.end();
+                return switch_inside_the_group;
+            }
+            bool try_set_os_focused(bool new_state, ui32 new_focused_id)
+            {
+                auto lock = std::lock_guard{ mutex };
+                auto refocused = (new_state && group.size()) || _refocus_inside_group(new_focused_id);
+                if (refocused)
+                {
+                    os_focused = new_state;
+                }
+                return !refocused;
+            }
+            bool focused()
+            {
+                auto lock = std::lock_guard{ mutex };
+                return !group.empty();
+            }
+            bool get_gear_focus()
+            {
+                auto lock = std::lock_guard{ mutex };
+                return has_gear_focus;
+            }
+            void _set_gear_focus(bool new_state)
+            {
+                has_gear_focus = new_state;
+                if constexpr (debug_foci) log(ansi::clr(magentalt, "has_gear_focus=", new_state));
+            }
+            void set_gear_focus(bool new_state)
+            {
+                auto lock = std::lock_guard{ mutex };
+                _set_gear_focus(new_state);
+            }
+            void erase_target(ui32 target)
+            {
+                auto lock = std::lock_guard{ mutex };
+                group.erase(target);
+            }
+            auto erase_and_focused()
+            {
+                auto lock = std::lock_guard{ mutex };
+                group.clear();
+                return os_focused;
+            }
+            auto full_erase_and_copy(ui32 target)
+            {
+                auto lock = std::lock_guard{ mutex };
+                group.erase(target);
+                auto local_group_copy = std::vector<ui32>{};
+                _copy_peers(local_group_copy);
+                group.clear();
+                return std::pair{ local_group_copy, os_focused };
+            }
+            bool clear_and_is_os_focused()
+            {
+                auto lock = std::lock_guard{ mutex };
+                auto bus_was_on = !group.empty();
+                group.clear();
+                if (bus_was_on)
+                {
+                    _set_gear_focus(faux);
+                }
+                return os_focused;
+            }
+            void _copy_peers(std::vector<ui32>& group_copy)
+            {
+                group_copy.clear();
+                group_copy.reserve(group.size());
+                std::for_each(group.begin(), group.end(), [&](auto t){ if (t != owner) group_copy.push_back(t); });
+            }
+            auto copy_group(ui32 joining_target)
+            {
+                auto lock = std::lock_guard{ mutex };
+                auto group_copy = std::vector<ui32>{};
+                _copy_peers(group_copy);
+                auto contains = std::ranges::find_if(group_copy, [&](auto t){ return t == joining_target; }) != group_copy.end();
+                group_copy.push_back(owner);
+                if (!contains)
+                {
+                    group_copy.push_back(joining_target);
+                }
+                return std::pair{ std::move(group_copy), contains };
+            }
+            auto is_multifocused(std::vector<ui32>& group_copy)
+            {
+                auto lock = std::lock_guard{ mutex };
+                auto multifocused = group.size() > 1;
+                if (multifocused)
+                {
+                    _copy_peers(group_copy);
+                }
+                return multifocused;
+            }
+            auto set_solo()
+            {
+                auto lock = std::lock_guard{ mutex };
+                auto copy = std::vector<ui32>{};
+                _copy_peers(copy);
+                group = { owner };
                 return copy;
             }
-            bool update(auto target_list, auto local_target)
+            auto update_group(std::span<ui32 const> target_list)
             {
                 auto lock = std::lock_guard{ mutex };
-                auto ok = !std::exchange(angel, true);
-                if (ok)
+                auto changed = group.empty();
+                group = { target_list.begin(), target_list.end() };
+                if (changed)
                 {
-                    group = { target_list.begin(), target_list.end() };
-                    group.insert((ui32)local_target);
+                    _set_gear_focus(true);
                 }
-                return ok;
+                return changed;
             }
-            bool set_owner(auto lParam)
+            auto changed_os_focus(bool new_focus_state, std::vector<ui32>& group_copy)
             {
                 auto lock = std::lock_guard{ mutex };
-                owner = (ui32)lParam;
-                group.insert(owner);
-                return std::exchange(buson, true);
-            }
-            auto set_focus(auto local_target, auto new_focus_state)
-            {
-                auto lock = std::lock_guard{ mutex };
-                auto target_list = std::optional<std::vector<ui32>>{};
-                auto changed = std::exchange(wheel, new_focus_state) != wheel;
-                if (changed && (wheel || owner == local_target))
+                auto was_unfocused = group.empty();
+                auto switched = std::exchange(os_focused, new_focus_state) != new_focus_state;
+                group_copy.clear();
+                if (switched)
                 {
-                    if (wheel) group.insert(local_target);
-                    target_list = std::vector<ui32>(group.begin(), group.end());
+                    _copy_peers(group_copy);
+                    group_copy.push_back(owner);
                 }
-                return std::pair{ changed, target_list };
+                return std::pair{ switched, was_unfocused };
             }
         };
         struct link : s11n, ui::input_fields_handler
@@ -3246,10 +3338,9 @@ namespace netxs::gui
                 {
                     auto lock = s11n::syskeybd.freeze();
                     lock.thing.set(gear);
-                    lock.thing.sendfx([&](auto block)
+                    lock.thing.sendfx([&](auto& block)
                     {
                         proc(block);
-                        intio.send(block);
                     });
                 }
             };
@@ -3440,25 +3531,28 @@ namespace netxs::gui
             void handle(s11n::xs::sysfocus         lock)
             {
                 auto f = lock.thing;
+                if constexpr (debug_foci) log("s11n::xs::sysfocus: f.state=%% ctrl_pressed()=%%", f.state, owner.ctrl_pressed());
                 lock.unlock();
                 auto guard = owner.sync(); // Guard the owner.This() call.
                 auto owner_ptr = owner.This();
                 if (f.state)
                 {
-                    if (owner.mfocus.focused()) // We are the focus tree endpoint.
+                    if (owner.mfocus.any_focused()) // We are the focus tree endpoint.
                     {
                         owner.base::signal(tier::request, input::events::focus::add, { .gear_id = f.gear_id, .focus_type = f.focus_type });
                     }
-                    else owner.window_post_command(ipc::take_focus);
-                    if (f.focus_type == solo::on) // Set solo focus.
+                    if (f.focus_type == solo::on && !owner.ctrl_pressed()) // Set solo focus.
                     {
                         owner.window_post_command(ipc::solo_focus); // Request to drop all parallel foci.
                     }
                 }
                 else
                 {
+                    owner.window_pass_focus(); // Notify neighbors.
                     owner.base::signal(tier::request, input::events::focus::rem, { .gear_id = f.gear_id });
+                    owner.window_focus_updated(); // Change z-order (switch to wm on x11).
                 }
+                owner.mfocus.set_gear_focus(f.state);
             }
             void handle(s11n::xs::syskeybd         lock)
             {
@@ -3496,7 +3590,7 @@ namespace netxs::gui
             }
             void handle(s11n::xs::sysclose       /*lock*/)
             {
-                //todo revise
+                if constexpr (debug_foci) log("s11n::xs::sysclose");
                 owner.window_shutdown();
                 //owner.active.exchange(faux);
                 //owner.stop(true);
@@ -3613,6 +3707,8 @@ namespace netxs::gui
         bool  has_layout{}; // winbase: Flag indicating whether keyboard layouts are loaded.
         bool  ontop_state{ faux }; // winbase: Always on-top state.
         si32  prev_window_state{ winstate::normal }; // winbase: The previous window state to restore from the minimized state.
+        bool  activated_by_ctrl_click{}; // winbase: Window just received a multi-focus offer (to filter any first Ctrl+AnyClick inside the just focused window).
+        std::vector<ui32> focus_group_copy; // winbase: Cache of the focused target list.
 
         winbase(auth& indexer, cfg_t& config, twod grip_cell)
             : base{ indexer },
@@ -3669,12 +3765,12 @@ namespace netxs::gui
             gear.payload = temp;
             if constexpr (debugmode) log("Sync kb layout: xlayout=%%", utf::to_hex(xlayout));
         }
-        virtual void keybd_load_vkstat(void* ptr, ui32 len) = 0;
+        virtual void keybd_load_vkstat(view new_vkstat) = 0;
         virtual void keybd_read_vkstat() = 0;
         virtual void keybd_wipe_vkstat() = 0;
         virtual void keybd_print_vkstat(text s) = 0;
         virtual void keybd_sync_shift(bool async) = 0;
-        virtual void keybd_send_block(view block) = 0;
+        virtual view keybd_view_vkstat() = 0;
         virtual bool keybd_test_toggled(si32 virtcod) = 0;
         virtual bool keybd_read_pressed(si32 virtcod, si32 key_all = 0) = 0;
         virtual bool keybd_test_pressed(si32 virtcod, si32 keycode = 0) = 0;
@@ -3682,47 +3778,56 @@ namespace netxs::gui
         virtual si32 keybd_conv_keyid2media(si32 keyid) = 0;
         virtual si32 keybd_conv_media2keyid(si32 mediakey) = 0;
         virtual bool keybd_read_media(si16 cmd, ui16 uDevice, ui16 dwKeys) = 0;
-        virtual void keybd_reset_deadkey(arch hkl = {}) = 0;
 
         virtual void mouse_capture_impl() = 0;
         virtual void mouse_release_impl() = 0;
-        virtual void mouse_catch_outside() = 0;
+        virtual bool mouse_catch_outside(si32 button_id) = 0;
         virtual fp2d mouse_get_pos() = 0;
 
         virtual void window_set_title(view utf8) = 0;
         virtual void window_sync_taskbar(si32 new_state) = 0;
         virtual rect window_get_fs_area(rect window_area) = 0;
-        virtual void window_send_command_impl(arch target, si32 command, arch lParam = {}) = 0;
+        virtual bool window_post_message(arch target, si32 command, view block = {}) = 0;
         virtual void window_post_command(arch target, si32 command, arch lParam = {}) = 0;
         virtual cont window_recv_command(arch lParam) = 0;
         virtual void window_message_pump() = 0;
         virtual void window_initialize() = 0;
         virtual void window_shutdown() = 0;
         virtual void window_cleanup() = 0;
-        virtual void window_make_foreground() = 0;
-        virtual void window_make_focused_impl() = 0;
+        virtual void window_make_foreground(ui32 target_id) = 0;
         virtual void window_make_exposed() = 0;
         virtual void window_make_topmost(bool) = 0;
+        virtual void window_focus_updated() {}
+        virtual ui32 window_get_focused() = 0;
 
         virtual void clipboard_set(input::clipdata& clipdata) = 0;
         virtual void clipboard_get(input::clipdata& /*clipdata*/) {}
         virtual void sync_os_settings() = 0;
 
-        void window_send_command(arch target, si32 command, arch lParam = {})
+        void window_pass_focus()
         {
-            if (target == master.hWnd)
+            if constexpr (debug_foci) log("window_pass_focus(): master.hWnd=%%", utf::to_hex_0x(master.hWnd));
+            auto local_target = (ui32)master.hWnd;
+            auto [focus_group, os_focused] = mfocus.full_erase_and_copy(local_target);
+            if (os_focused)
             {
-                run_command(command, lParam);
+                mouse_release();
             }
-            else
+            if constexpr (debug_foci) log("  focus_group.size()=%% os_focused=%%", focus_group.size(), os_focused);
+            if (focus_group.size())
             {
-                window_send_command_impl(target, command, lParam);
+                send_free_focus(focus_group, local_target); // Update neighbors.
+                if (os_focused) // Handoff OS focus to the new focus owner.
+                {
+                    auto new_focus_owner = focus_group.back();
+                    if constexpr (debug_foci) log("  Handoff OS focus to the new focus owner ", utf::to_hex_0x(new_focus_owner));
+                    window_make_foreground(new_focus_owner);
+                }
             }
         }
-        void window_make_focused()
+        bool mouse_captured()
         {
-            restore_if_minimized();
-            window_make_focused_impl();
+            return heldby;
         }
         void mouse_capture(si32 captured_by)
         {
@@ -3750,13 +3855,11 @@ namespace netxs::gui
         }
         auto get_mods_state()
         {
-            return mfocus.focused()? keymod
-                                   : keybd_read_state();
+            return mfocus.is_os_focused() ? keymod : keybd_read_state();
         }
-        auto ctrl_pressed()
+        bool ctrl_pressed()
         {
-            auto mod_state = get_mods_state();
-            return (mod_state & mods::anyCtrl) != 0;
+            return keybd_test_pressed_ex(vkey::lctrl, input::key::LeftCtrl) || keybd_test_pressed_ex(vkey::rctrl, input::key::RightCtrl);
         }
         auto lbutton_pressed()
         {
@@ -3910,6 +4013,9 @@ namespace netxs::gui
             }
             else if (fsmode == winstate::minimized)
             {
+                window_pass_focus();
+                do_drop_focus();
+                mouse_leave(); // x11: hover_off is not triggered upon minimization on x11.
                 for (auto& l : layers)
                 {
                     auto& s = l.get();
@@ -4439,7 +4545,7 @@ namespace netxs::gui
         }
         void zoom_by_wheel(fp32 wheelfp, bool enqueue)
         {
-            if (ctrl_pressed())
+            if (master.effective_area.hittest(mcoord) && ctrl_pressed())
             {
                 mouse_normalize_wheeldt(wheelfp); // Disable system-wide acceleration.
                 if (whlacc * wheelfp < 0.f) whlacc = 0.f; // Reset accumulator if the wheeling direction has changed.
@@ -4506,7 +4612,10 @@ namespace netxs::gui
                 stream.m.wheelfp = {};
                 stream.m.wheelsi = {};
             }
-            else zoom_by_wheel(wheelfp, true);
+            else
+            {
+                zoom_by_wheel(wheelfp, true);
+            }
         }
         void mouse_send_halt()
         {
@@ -4536,12 +4645,6 @@ namespace netxs::gui
             if (moving && !mbttns) // Don't allow to move GUI window without mouse button pressed (race condition, left mouse button sticks randomly when dragging GUI window).
             {
                 moving = faux;
-            }
-            if (auto target_list = mfocus.is_idle()) // Seize OS focus if group focus is active but window is idle.
-            {
-                auto local_target = master.hWnd;
-                for (auto target : target_list.value()) window_send_command(target, ipc::main_focus, local_target);
-                window_make_foreground();
             }
             if ((!seized && ingrip) || szgrip.seized)
             {
@@ -4602,9 +4705,17 @@ namespace netxs::gui
                     stream.mouse(stream.m);
                 }
             }
-            else if (leave) // Mouse leaves viewport.
+            else
             {
-                mouse_send_halt();
+                if (activated_by_ctrl_click)
+                {
+                    if constexpr (debug_foci) log("reset activated_by_ctrl_click by move (set faux)");
+                    activated_by_ctrl_click = faux; // Reset it if mouse is outside the window.
+                }
+                if (leave) // Mouse leaves viewport.
+                {
+                    mouse_send_halt();
+                }
             }
             if (!mbttns && (std::exchange(ingrip, hit_grips()) != ingrip || ingrip)) // Redraw grips when hover state changes.
             {
@@ -4613,22 +4724,23 @@ namespace netxs::gui
         }
         void mouse_press(si32 button, bool pressed)
         {
-            if (mfocus.offer) // Filter any first Ctrl+AnyClick inside the just focused window. The Ctrl+Click do unfocus if focused.
+            if (activated_by_ctrl_click) // Filter any first Ctrl+AnyClick inside the just focused window. The Ctrl+Click do unfocus if focused.
             {
-                mfocus.offer = faux;
-                if (pressed && keybd_test_pressed(vkey::ctrl))
+                activated_by_ctrl_click = faux;
+                if constexpr (debug_foci) log("reset activated_by_ctrl_click (set faux)");
+                if (pressed && ctrl_pressed()) //keybd_read_pressed(vkey::ctrl)
                 {
-                    if constexpr (debug_foci) log("group focus pressed");
+                    if constexpr (debug_foci) log("    group focus pressed");
                     return;
                 }
             }
-            if constexpr (debug_foci) log("--- mouse ", pressed?"1":"0");
+            if constexpr (debug_foci) log("--- mouse %% - ctrl_pressed()=%%", pressed ? "1" : "0", ctrl_pressed());
             auto inner_rect = blinky.effective_area;
             auto coord = mouse_get_pos();
             mcoord = coord;
             stream.m.coordxy = (mcoord - fp2d{ inner_rect.coor }) / cellsz;
             auto& mbttns = stream.m.buttons;
-            if (!mbttns && !master.effective_area.hittest(coord)) // Drop AnyClick outside the yet focused window. To avoid clicking on an invisible desktop object.
+            if (!mbttns && !master.effective_area.hittest(coord)) // Drop AnyClick outside the yet focused window. To avoid clicking on an invisible text-desktop object (outside the viewport).
             {
                 if constexpr (debug_foci) log(ansi::clr(yellowlt, "drop click"));
                 return;
@@ -4708,22 +4820,40 @@ namespace netxs::gui
             gear.handled = {};
             gear.touched = {};
             gear.timecod = datetime::now();
-            stream.keybd(gear, [&](view block)
+            stream.keybd(gear, [&](auto& block)
             {
-                if (mfocus.active())
+                if (mfocus.is_multifocused(focus_group_copy)) // Send keybd events to the focused group.
                 {
-                    keybd_send_block(block); // Send multifocus events.
+                    auto vkstat_shadow = keybd_view_vkstat();
+                    block += vkstat_shadow;
+                    for (auto target : focus_group_copy)
+                    {
+                        if (!window_post_message(target, ipc::pass_input, block))
+                        {
+                            mfocus.erase_target(target); // Drop failed targets.
+                        }
+                    }
+                    block.resize(block.size() - vkstat_shadow.size());
                 }
+                stream.intio.send(block);
             });
+        }
+        void keybd_test_ctrl()
+        {
+            if ((keymod & mods::anyCtrl) && mfocus.get_gear_focus()) // Capture mouse if Ctrl modifier is pressed (to catch Ctrl+AnyClick outside the window).
+            {
+                mouse_capture(by::keybd);
+            }
+            else
+            {
+                mouse_release(by::keybd);
+            }
         }
         void keybd_send_state()
         {
             auto state = keybd_test_state();
             auto changed = std::exchange(keymod, state) != keymod;
-
-            if (keymod & mods::anyCtrl) mouse_capture(by::keybd); // Capture mouse if Ctrl modifier is pressed (to catch Ctrl+AnyClick outside the window).
-            else                        mouse_release(by::keybd);
-
+            keybd_test_ctrl();
             auto& gear = *stream.gears;
             if ((changed || gear.ctlstat != keymod))
             {
@@ -4749,9 +4879,36 @@ namespace netxs::gui
             //keybd_print_vkstat("keybd_send_state");
             if (changed)
             {
+                // Nothing to build -- no args for keybd_send_state().
                 //chords.build(gear, [&](auto ext_vk, auto keyid){ return !keybd_test_pressed_ex(ext_vk, keyid); });
                 stream_keybd(gear);
             }
+        }
+        bool keybd_send_state_to(ui32 target)
+        {
+            auto& gear = *stream.gears;
+            gear.payload = input::keybd::type::keypress;
+            gear.extflag = {};
+            gear.virtcod = {};
+            gear.scancod = {};
+            gear.keystat = {};
+            gear.keycode = input::key::undef;
+            gear.xlayout = xlayout;
+            gear.shifted.clear();
+            gear.unshift.clear();
+            gear.cluster.clear();
+            gear.handled = {};
+            gear.touched = {};
+            gear.timecod = datetime::now();
+            auto ok = faux;
+            stream.keybd(gear, [&](auto& block)
+            {
+                auto vkstat_shadow = keybd_view_vkstat();
+                block += vkstat_shadow;
+                ok = window_post_message(target, ipc::pass_input, block);
+                block.resize(block.size() - vkstat_shadow.size());
+            });
+            return ok;
         }
         void keybd_send_input(view utf8, byte payload_type)
         {
@@ -4838,47 +4995,115 @@ namespace netxs::gui
         void ZOrder(many const& args)
         {
             auto state = args.size() ? netxs::any_get_or(args.front(), zpos::plain) : zpos::plain;
-            window_send_command(master.hWnd, state ? ipc::make_ontop : ipc::set_normal);
+            run_command(state ? ipc::make_ontop : ipc::set_normal);
         }
 
-        arch run_command(arch command, arch lParam)
+        void do_main_focus(std::span<ui32 const> target_list)
         {
-            if constexpr (debug_foci) log("command: ", ipc::str(command));
+            if constexpr (debug_foci) log(" do_main_focus(...send focus::set::on) target_list.size()=%%", target_list.size());
+            if (target_list.empty()) return;
+            auto changed = mfocus.update_group(target_list);
+            if (changed)
+            {
+                if constexpr (debug_foci) log("  send focus::set::on");
+                // Focus event must be enqueued. Key press events can precede focus events because they are sent synchronously.
+                base::signal(tier::release, input::events::focus::set::on, { .gear_id = stream.gears->id, .focus_type = solo::on });
+                window_focus_updated();
+                if (!has_layout) // The first focus event - sync keybd layout.
+                {
+                    has_layout = true;
+                    keybd_sync_layout();
+                }
+            }
+        }
+        void do_drop_focus()
+        {
+            if (mfocus.clear_and_is_os_focused())
+            {
+                auto temp = std::exchange(keymod, 0);
+                keybd_send_state();
+                keymod = temp;
+            }
+            else
+            {
+                keybd_wipe_vkstat();
+                keybd_send_state();
+            }
+            if constexpr (debug_foci) log("  send focus::set::off");
+            base::signal(tier::release, input::events::focus::set::off, { .gear_id = stream.gears->id });
+            window_focus_updated();
+        }
+        void send_join_focus_excluding(std::span<ui32 const> target_list, ui32 target_window)
+        {
+            auto local_target = (ui32)master.hWnd;
+            for (auto target : target_list)
+            {
+                if (target != local_target && target != target_window) // Excluding local and new target.
+                {
+                    window_post_command(target, ipc::join_focus, target_window);
+                }
+            }
+        }
+        void send_free_focus(std::span<ui32 const> target_list, ui32 drop_target)
+        {
+            auto local_target = (ui32)master.hWnd;
+            for (auto target : target_list)
+            {
+                if (target == local_target)
+                {
+                    mfocus.erase_target(drop_target);
+                }
+                else
+                {
+                    window_post_command(target, ipc::free_focus, drop_target);
+                }
+            }
+        }
+        void send_drop_focus(std::span<ui32 const> target_list, bool inform_owner = true)
+        {
+            auto local_target = (ui32)master.hWnd;
+            for (auto target : target_list)
+            {
+                if (target == local_target)
+                {
+                    if (inform_owner)
+                    {
+                        do_drop_focus();
+                    }
+                }
+                else
+                {
+                    window_post_command(target, ipc::drop_focus);
+                }
+            }
+        }
+        ui32 run_command(arch command, arch lParam = {})
+        {
+            if constexpr (debug_foci) log("command: %% lParam=%%", ipc::str(command), utf::to_hex_0x(lParam));
             if (command == ipc::cmd_w_data)
             {
-                if (!lParam) return 0;
+                if (!lParam) return 0u;
                 auto data = window_recv_command(lParam);
                 command = data.cmd;
                 if constexpr (debug_foci) log("\tsubcommand: ", ipc::str(command));
-                if (command == ipc::make_offer) // Group focus offer.
+
+                if (command == ipc::main_focus)
                 {
-                    auto local_target = master.hWnd;
                     auto target_list = std::span<ui32>{ (ui32*)data.ptr, data.len / sizeof(ui32) };
-                    if (mfocus.update(target_list, local_target)) // Accept foreign offer.
+                    if constexpr (debug_foci)
                     {
-                        if constexpr (debug_foci) log("\tGot group focus offer");
-                        for (auto target : target_list)
-                        {
-                            if constexpr (debug_foci) log("\thwnd=", utf::to_hex(target));
-                            window_send_command(target, ipc::main_focus, local_target);
-                        }
+                        auto s = "received focus_group:\n"s;
+                        for (auto t : target_list) s += "  " + utf::to_hex_0x(t) + (t == master.hWnd ? " <- this\n" : "\n");
+                        log<faux>(s);
                     }
-                    else
-                    {
-                        if constexpr (debug_foci)
-                        {
-                            log(ansi::err("Unexpected focus offer:"));
-                            for (auto target : target_list) log(ansi::err("\thwnd=", utf::to_hex(target)));
-                        }
-                    }
+                    do_main_focus(target_list);
                 }
-                else if (command == ipc::pass_state) // Keybd state.
+                else if (command == ipc::pass_input) // Keybd input and state.
                 {
-                    keybd_load_vkstat(data.ptr, data.len);
-                }
-                else if (command == ipc::pass_input) // Keybd input.
-                {
-                    auto input_data = qiew{ (char*)data.ptr, data.len };
+                    auto vkstat_shadow = keybd_view_vkstat();
+                    auto input_data = qiew{ (char*)data.ptr, data.len - vkstat_shadow.size() }; // Keybd input.
+                    auto state_data = qiew{ (char*)data.ptr + data.len - vkstat_shadow.size(), vkstat_shadow.size() }; // Keybd state.
+                    keybd_load_vkstat(state_data); // Keybd state.
                     auto keybd = input::syskeybd{};
                     if (stream.gears)
                     if (keybd.load(input_data))
@@ -4896,55 +5121,58 @@ namespace netxs::gui
                         stream.keybd(gear);
                     }
                 }
-                else command = 0;
-            }
-            else if (command == ipc::main_focus)
-            {
-                auto focus_bus_on = mfocus.set_owner(lParam);
-                if (!focus_bus_on)
+                else
                 {
-                    if constexpr (debug_foci) log("  send focus::set::on");
-                    // Focus event must be sent sync (without queueing). Key press events can precede focus events because they are sent synchronously.
-                    base::signal(tier::release, input::events::focus::set::on, { .gear_id = stream.gears->id, .focus_type = solo::on });
-                    if (!has_layout) // The first focus event - sync keybd layout.
-                    {
-                        has_layout = true;
-                        keybd_sync_layout();
-                    }
-                    if (mfocus.wheel)
-                    {
-                        //todo share keybd layout between group focused windows
-                        window_post_command(ipc::sync_state);
-                    }
+                    command = 0;
                 }
+            }
+            else if (command == ipc::join_focus)
+            {
+                mfocus.insert((ui32)lParam);
+            }
+            else if (command == ipc::free_focus)
+            {
+                mfocus.erase_target((ui32)lParam);
             }
             else if (command == ipc::drop_focus)
             {
-                auto focus_bus_on = mfocus.clear();
-                keybd_wipe_vkstat();
-                keybd_send_state();
-                if (focus_bus_on)
+                do_drop_focus();
+            }
+            else if (command == ipc::pass_focus)
+            {
+                if (auto new_focus_owner = (ui32)lParam)
                 {
-                    base::signal(tier::release, input::events::focus::set::off, { .gear_id = stream.gears->id });
+                    if (mfocus.erase_and_focused()) // Pass if focused.
+                    {
+                        mouse_release();
+                        window_make_foreground(new_focus_owner);
+                    }
                 }
+                else
+                {
+                    window_pass_focus();
+                }
+                do_drop_focus();
             }
             else if (command == ipc::solo_focus)
             {
-                auto local_target = (ui32)master.hWnd;
-                auto target_list = mfocus.set_solo(local_target);
-                for (auto target : target_list) window_send_command(target, ipc::drop_focus);
-            }
-            else if (command == ipc::sync_state)
-            {
-                keybd_send_state();
-            }
-            else if (command == ipc::take_focus)
-            {
-                window_make_focused();
+                auto target_list = mfocus.set_solo();
+                auto new_focus_owner = (ui32)master.hWnd;
+                for (auto target : target_list)
+                {
+                    if (target != new_focus_owner)
+                    {
+                        window_post_command(target, ipc::pass_focus, new_focus_owner);
+                    }
+                }
             }
             else if (command == ipc::expose_win)
             {
                 window_make_exposed();
+            }
+            else if (command == ipc::wmsg_focus)
+            {
+                focus_event(lParam);
             }
             else if (command == ipc::make_ontop)
             {
@@ -4954,35 +5182,63 @@ namespace netxs::gui
             {
                 window_make_topmost(faux);
             }
-            else command = 0;
-            return command;
+            else
+            {
+                command = 0;
+            }
+            return (ui32)command;
+        }
+        bool refocus_inside_group(std::span<ui32 const> group_copy)
+        {
+            auto new_focused_id = window_get_focused();
+            if constexpr (debug_foci) log("  lost focus: new_focused_id=%%", utf::to_hex_0x(new_focused_id));
+            auto switch_inside_the_group = new_focused_id && std::ranges::find_if(group_copy, [&](auto t){ return t == new_focused_id; }) != group_copy.end();
+            return switch_inside_the_group;
         }
         void focus_event(bool new_focus_state)
         {
-            auto local_target = (ui32)master.hWnd;
-            if (auto [changed, target_list] = mfocus.set_focus(local_target, new_focus_state); changed)
+            if constexpr (debug_foci)
+            {
+                auto new_focused_id = window_get_focused(); // Sometimes we have an unexpected focus state on win32.
+                log(ansi::clr(yellowlt, utf::fprint("focus_event: new_focus_state=%% focused_id=%%", new_focus_state, utf::to_hex_0x(new_focused_id), new_focus_state != (new_focused_id == master.hWnd) ? ansi::clr(redlt, " unexpected focus state!") : ""s)));
+            }
+            auto [switched, was_unfocused] = mfocus.changed_os_focus(new_focus_state, focus_group_copy);
+            if constexpr (debug_foci) log(ansi::clr(yellowlt, utf::fprint("  switched=%% was_unfocused=%%", switched, was_unfocused)));
+            if (switched) // All focus operations must be enqueued.
             {
                 if (new_focus_state)
                 {
-                    keybd_read_vkstat(); // It must be called in current thread.
-                    mfocus.offer = !mfocus.buson && keybd_test_pressed(vkey::ctrl); // Track if the focus is activated by the ctrl+click (don't use ctrl_pressed() because keymod is not updated yet).
-                    if constexpr (debug_foci) log("focus_event: read_lbutton=%% test_lbutton=%% read_ctrl_pressed=%% test_ctrl_pressed=%% ctrl_pressed()=%%", keybd_read_pressed(vkey::lbutton), keybd_test_pressed(vkey::lbutton), keybd_read_pressed(vkey::ctrl), keybd_test_pressed(vkey::ctrl), ctrl_pressed());
-                    for (auto target : target_list.value())
+                    activated_by_ctrl_click = ctrl_pressed(); // Track if the focus is activated by the ctrl+click (don't use ctrl_pressed() because keymod is not updated yet).
+                    if constexpr (debug_foci) log("  set focus: read_lbutton=%% test_lbutton=%% ctrl_pressed()=%%", keybd_read_pressed(vkey::lbutton), keybd_test_pressed(vkey::lbutton), ctrl_pressed());
+                    if (was_unfocused)
                     {
-                        window_send_command(target, ipc::main_focus, local_target);
+                        restore_if_minimized();
+                        do_main_focus(focus_group_copy);
                     }
                 }
                 else
                 {
-                    keybd_reset_deadkey(); // Force reset deadkey state if it is. Windows doesn't reset deadkey state when refocusing but all other platforms do.
-                    if (target_list) // Send to all that the focus is going to lost.
+                    auto switch_inside_the_group = refocus_inside_group(focus_group_copy);
+                    if constexpr (debug_foci)
                     {
-                        for (auto target : target_list.value())
-                        {
-                            window_send_command(target, ipc::drop_focus);
-                        }
+                        auto s = utf::fprint("    switch to %% the group (size=%%):\n", switch_inside_the_group ? "inside" : "outside", focus_group_copy.size());
+                        for (auto t : focus_group_copy) s += "    " + utf::to_hex_0x(t) + (t == master.hWnd ? " <- this\n" : "\n");
+                        log<faux>(s);
+                    }
+                    if (!switch_inside_the_group && !was_unfocused/*if the focus was passed by us earlier*/)
+                    {
+                        send_drop_focus(focus_group_copy); // Send to all that the focus is going to lost.
+                    }
+                    else if (focus_group_copy.size() == 1)
+                    {
+                        if constexpr (debug_foci) log("  drop solo focus");
+                        do_drop_focus();
                     }
                 }
+            }
+            if (new_focus_state && ctrl_pressed()) // Case where the mouse hovers over the next group focused window.
+            {
+                mouse_capture(by::keybd); // ReCapture mouse if Ctrl modifier is pressed (to catch Ctrl+AnyClick outside the window).
             }
         }
         void timer_event(arch eventid)
@@ -5094,6 +5350,7 @@ namespace netxs::gui
             }
             else
             {
+                mfocus.owner = (ui32)master.hWnd;
                 os::dtvt::gridsz = (master.effective_area.size - border) / std::max(cellsz, dot_11);
                 os::dtvt::flagsz = true; // Notify app::shared::splice.
                 os::dtvt::flagsz.notify_all();
@@ -5530,8 +5787,10 @@ namespace netxs::gui
         bool fake_ralt{};     // window: Fake alt/ctrl key events on AltGr press/release (non-US kb layouts).
         ui32 fake_time{};     // window: Fake alt/ctrl event time stamp.
         si32 fake_scan{};     // window: Fake LeftCtrl scancode.
-        b256 vkstat{};        // window: Win32 keyboard virtual keys state.
         flag shutdown_called{}; // window: window_shutdow was called.
+        std::array<byte, 256> vkstat{}; // window: Win32 keyboard virtual keys state.
+        std::mutex       repost_mutex{}; // window: Repost mutex.
+        std::deque<cont> repost_queue{}; // window: Reposted blobs which are sent via SendMessage.
 
         window(auto&& ...Args)
             : winbase{ Args... }
@@ -5601,18 +5860,19 @@ namespace netxs::gui
         }
         void layers_move()
         {
-            auto lock = ::BeginDeferWindowPos((si32)layers.size());
+            auto window_coor = POINT{};
+            auto update_info = UPDATELAYEREDWINDOWINFO{ .cbSize = sizeof(UPDATELAYEREDWINDOWINFO),
+                                                        .pptDst = &window_coor };
             for (auto& l : layers)
             {
                 auto& s = l.get();
                 auto target_coor = s.live ? s.allocated_area.coor : s.hidden;
                 if (s.presented_area.coor(target_coor))
                 {
-                    lock = ::DeferWindowPos(lock, (HWND)s.hWnd, 0, target_coor.x, target_coor.y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-                    if (!lock) { log("%%DeferWindowPos returns unexpected result: %ec%", prompt::gui, ::GetLastError()); }
+                    window_coor = { s.presented_area.coor.x, s.presented_area.coor.y };
+                    ::UpdateLayeredWindowIndirect((HWND)s.hWnd, &update_info); // ::UpdateLayeredWindowIndirect doesn't send any window messages (::DeferWindowPos causes a deadlock if windproc is busy).
                 }
             }
-            ::EndDeferWindowPos(lock);
         }
         //todo static
         void keybd_reset_deadkey(arch hkl = {})
@@ -5674,19 +5934,21 @@ namespace netxs::gui
                 return;
             }
             auto windowmoved = s.presented_area.coor(s.live ? s.allocated_area.coor : s.hidden);
+            auto window_coor = POINT{ s.presented_area.coor.x, s.presented_area.coor.y };
             if (s.sync.empty())
             {
                 if (windowmoved) // Hide window. Windows Server Core doesn't hide windows by ShowWindow(). Details: https://devblogs.microsoft.com/oldnewthing/20041028-00/?p=37453.
                 {
-                    ::SetWindowPos((HWND)s.hWnd, 0, s.presented_area.coor.x, s.presented_area.coor.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOSENDCHANGING | SWP_NOACTIVATE);
+                    auto update_info = UPDATELAYEREDWINDOWINFO{ .cbSize = sizeof(UPDATELAYEREDWINDOWINFO),
+                                                                .pptDst = &window_coor };
+                    ::UpdateLayeredWindowIndirect((HWND)s.hWnd, &update_info); // ::UpdateLayeredWindowIndirect doesn't send any window messages (::SetWindowPos causes a deadlock if windproc is busy).
                 }
                 return;
             }
             s.presented_area.size = s.allocated_area.size;
             auto blend_props = BLENDFUNCTION{ .BlendOp = AC_SRC_OVER, .SourceConstantAlpha = 255, .AlphaFormat = AC_SRC_ALPHA };
             auto bitmap_coor = POINT{};
-            auto window_coor = POINT{ s.presented_area.coor.x, s.presented_area.coor.y };
-            auto bitmap_size =  SIZE{ s.presented_area.size.x, s.presented_area.size.y };
+            auto bitmap_size = SIZE{ s.presented_area.size.x, s.presented_area.size.y };
             auto update_area = RECT{};
             auto update_info = UPDATELAYEREDWINDOWINFO{ .cbSize   = sizeof(UPDATELAYEREDWINDOWINFO),
                                                         .pptDst   = windowmoved ? &window_coor : nullptr,
@@ -5738,6 +6000,11 @@ namespace netxs::gui
                 ::SetWindowTextW((HWND)master.hWnd, title.data());
             });
         }
+        view keybd_view_vkstat()
+        {
+            auto vkstat_shadow = view{ (char*)vkstat.data(), vkstat.size() * sizeof(vkstat[0]) };
+            return vkstat_shadow;
+        }
         bool keybd_test_pressed(si32 virtcod, si32 keycode = 0)
         {
             if (keycode == input::key::AltGr) return fake_ralt;
@@ -5776,10 +6043,7 @@ namespace netxs::gui
             auto state = synth ? keymod
                                : keybd_test_state();
             auto changed = std::exchange(keymod, state) != keymod || synth;
-
-            if (keymod & mods::anyCtrl) mouse_capture(by::keybd); // Capture mouse if Ctrl modifier is pressed (to catch Ctrl+AnyClick outside the window).
-            else                        mouse_release(by::keybd);
-
+            keybd_test_ctrl();
             auto& gear = *stream.gears;
             if ((changed || gear.ctlstat != keymod))
             {
@@ -5814,8 +6078,10 @@ namespace netxs::gui
                                                                 || virtcod == vkey::capslock || virtcod == vkey::numlock || virtcod == vkey::scrllock
                                                                 || virtcod == vkey::lsuper   || virtcod == vkey::rsuper  || virtcod == vkey::altgr);
             //keybd_print_vkstat("keybd_send_state");
+            if constexpr (debug_foci) log(ansi::clr(cyanlt, utf::fprint("  _keybd_send_state()")));
             if (changed || (!repeat_ctrl && (scancod != 0 || !cluster.empty()))) // We don't send repeated modifiers.
             {
+                if constexpr (debug_foci) log(ansi::clr(cyanlt, utf::fprint("   stream_keybd")));
                 synth ? chords.build(gear)
                       : chords.build(gear, [&](auto ext_vk, auto keyid){ return !keybd_test_pressed_ex(ext_vk, keyid); });
                 stream_keybd(gear);
@@ -5893,7 +6159,11 @@ namespace netxs::gui
                 } v;
             };
             auto param = key_state_t{ .token = (ui32)winmsg.lParam };
-            if (param.v.state == 2/*unknown*/) return faux;
+            if (param.v.state == 2/*unknown*/)
+            {
+                if constexpr (debugmode) log(ansi::clr(greenlt, "_keybd_read_input: param.v.state == 2/*unknown*/"));
+                param.v.state = 3; // After multiple refocusing, 2 arrives instead of 3.
+            }
             auto virtcod = std::clamp((si32)winmsg.wParam, 0, 255);
             // If the RightMod key is pressed simultaneously with the LeftMod key, the operating system will mistakenly report this as a repeat.
             auto keystat = param.v.state == 0 ? input::key::pressed
@@ -5919,11 +6189,6 @@ namespace netxs::gui
             ::GetKeyboardState(vkstat.data()); // Sync with thread kb state.
             //log("\tvkey=", utf::to_hex(virtcod), " pressed=", keystat, " scancod=", scancod);
             if constexpr (debugmode) log(" toWIDE.size=%% toWIDE=%% key_type=%%", toWIDE.size(), ansi::hi(utf::debase<faux, faux>(utf::to_utf(toWIDE))), keytype);
-            if (!mfocus.focused()) // ::PeekMessageW() could call wind_proc() inside for any non queued msgs like wind_proc(WM_KILLFOCUS).
-            {
-                toWIDE.clear();
-                return faux;
-            }
 
             keybd_sync_shift(faux); // Shift must be checked on any key event.
             if (virtcod == vkey::shift)
@@ -6094,11 +6359,11 @@ namespace netxs::gui
             if (keybd_read_pressed(vkey::rsuper  )) state |= mods::RSuper;
             return state;
         }
-        void keybd_load_vkstat(void* ptr, ui32 len)
+        void keybd_load_vkstat(view new_vkstat)
         {
-            if (len == sizeof(vkstat))
+            if (new_vkstat.size() == sizeof(vkstat))
             {
-                std::memcpy(vkstat.data(), ptr, sizeof(vkstat));
+                std::memcpy(vkstat.data(), new_vkstat.data(), sizeof(vkstat));
             }
         }
         void keybd_print_vkstat(text s)
@@ -6127,10 +6392,10 @@ namespace netxs::gui
         {
             while (::GetMessageW(&winmsg, 0, 0, 0) > 0)
             {
-                //log("\twinmsg=", utf::to_hex(winmsg.message), " coor=", twod{ winmsg.pt.x, winmsg.pt.y }, " wP=", utf::to_hex(winmsg.wParam), " lP=", utf::to_hex(winmsg.lParam), " hwnd=", utf::to_hex(winmsg.hwnd));
+                //log("winmsg=", utf::to_hex(winmsg.message), " coor=", twod{ winmsg.pt.x, winmsg.pt.y }, " wP=", utf::to_hex(winmsg.wParam), " lP=", utf::to_hex(winmsg.lParam), " hwnd=", utf::to_hex(winmsg.hwnd));
                 //if (winmsg.message == 0xC060) keybd_sync_state(); // Unstick the Win key when switching to the same keyboard layout using Win+Space.
-                if (mfocus.wheel && (winmsg.message == WM_KEYDOWN    || winmsg.message == WM_KEYUP || // Ignore all kb events in unfocused state.
-                                     winmsg.message == WM_SYSKEYDOWN || winmsg.message == WM_SYSKEYUP))
+                if (winmsg.message == WM_KEYDOWN    || winmsg.message == WM_KEYUP ||
+                    winmsg.message == WM_SYSKEYDOWN || winmsg.message == WM_SYSKEYUP)
                 {
                     _keybd_read_input();
                     sys_command(syscmd::update);
@@ -6152,6 +6417,9 @@ namespace netxs::gui
         void keybd_read_vkstat() // Loading without sending. Will be sent after the focus bus is turned on.
         {
             ::GetKeyboardState(vkstat.data());
+            vkstat[vkey::ctrl ] = (keybd_read_pressed(vkey::ctrl ) << 7); // Hack for focus_event(): Sometimes the keys become desynchronized for an unknown reason.
+            vkstat[vkey::lctrl] = (keybd_read_pressed(vkey::lctrl) << 7); //
+            vkstat[vkey::rctrl] = (keybd_read_pressed(vkey::rctrl) << 7); //
             //keybd_print_vkstat("keybd_read_vkstat");
             tslink.set_focus();
         }
@@ -6381,52 +6649,77 @@ namespace netxs::gui
                 return faux; // The event is not processed.
             }
         }
-        void window_make_focused_impl()  { ::SetFocus((HWND)master.hWnd); } // Calls WM_KILLFOCOS(prev) + WM_ACTIVATEAPP(next) + WM_SETFOCUS(next).
-        void window_make_exposed()       { ::SetWindowPos((HWND)master.hWnd, HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOSENDCHANGING | SWP_NOACTIVATE); }
-        void window_make_topmost(bool s) { ontop_state = s; ::SetWindowPos((HWND)master.hWnd, s ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE); }
-        void window_make_foreground()    { ::SetForegroundWindow((HWND)master.hWnd); } //::AllowSetForegroundWindow(ASFW_ANY); } // Neither ::SetFocus() nor ::SetActiveWindow() can switch focus immediately.
-        void window_shutdown()           { if (!shutdown_called.exchange(true)) ::PostMessageW((HWND)master.hWnd, WM_CLOSE, NULL, NULL); } // Deadlock when SendMessageW synchronously calls focus() which locks UI mutex.
-        void window_cleanup()            { ::RemoveClipboardFormatListener((HWND)master.hWnd); ::PostQuitMessage(0); }
+        void window_make_exposed()       { ::SetWindowPos((HWND)master.hWnd, HWND_TOP, 0, 0, 0, 0, SWP_NOSENDCHANGING | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS); }     // SWP_ASYNCWINDOWPOS to avoid a deadlock if windproc is busy.
+        void window_make_topmost(bool s) { ontop_state = s; ::SetWindowPos((HWND)master.hWnd, s ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS); } //
+        void window_make_focused()
+        {
+            if constexpr (debug_foci) log("WM_ACTIVATEAPP: window_make_focused() os_focused=%% window_get_focused()=%%", mfocus.is_os_focused(), utf::to_hex_0x(master.hWnd));
+            ::SetFocus((HWND)master.hWnd); // Calls WM_KILLFOCOS(prev) + WM_ACTIVATEAPP(next) + WM_SETFOCUS(next).
+        }
+        void window_make_foreground(ui32 target_id) //::AllowSetForegroundWindow(ASFW_ANY); } // Neither ::SetFocus() nor ::SetActiveWindow() can switch focus immediately.
+        {
+            ::SetForegroundWindow((HWND)(arch)target_id);
+        }
+        ui32 window_get_focused()
+        {
+            return (ui32)(arch)::GetForegroundWindow();
+        }
+        void window_shutdown() // Deadlock when SendMessageW synchronously calls focus() which locks UI mutex.
+        {
+            if (!shutdown_called.exchange(true))
+            {
+                ::PostMessageW((HWND)master.hWnd, WM_USER, ipc::pass_focus, NULL); // window_pass_focus();
+                ::PostMessageW((HWND)master.hWnd, WM_CLOSE, NULL, NULL);
+            }
+        }
+        void window_cleanup()
+        {
+            ::RemoveClipboardFormatListener((HWND)master.hWnd);
+            ::PostQuitMessage(0);
+        }
         fp2d mouse_get_pos()             { return fp2d{ winmsg.pt.x, winmsg.pt.y }; }
         void mouse_capture_impl()        { ::SetCapture((HWND)master.hWnd); }
         void mouse_release_impl()        { ::ReleaseCapture(); }
-        void mouse_catch_outside()
+        bool mouse_catch_outside(si32 /*button_id*/ = {})
         {
+            auto ok = faux;
             auto ctrl_click = ctrl_pressed()                                  // Detect Ctrl+LeftClick
                            && !master.effective_area.hittest(mouse_get_pos()) // outside our window.
-                           && keybd_read_pressed(vkey::lbutton);              //
+                           && keybd_read_pressed(vkey::lbutton)               //
+                           && mfocus.get_gear_focus();                        //
                            //&& (keybd_read_pressed(vkey::lbutton) || keybd_read_pressed(vkey::rbutton) || keybd_read_pressed(vkey::mbutton));
-            if (ctrl_click) // Try to make group focus offer before we lose focus.
+            if (ctrl_click) // Try to make group focus offer before we lose os focus.
             {
-                auto target = ::WindowFromPoint(winmsg.pt);
-                auto target_list = mfocus.copy();
-                auto data = COPYDATASTRUCT{ .dwData = ipc::make_offer,
-                                            .cbData = (DWORD)(target_list.size() * sizeof(ui32)),
-                                            .lpData = (void*)target_list.data() };
-                auto rc = ::SendMessageW(target, WM_COPYDATA, (WPARAM)master.hWnd, (LPARAM)&data);
-                if constexpr (debug_foci)
+                if constexpr (debug_foci) log("Ctrl+Click outside the window");
+                if (auto target_window = (ui32)(arch)::WindowFromPoint(winmsg.pt))
                 {
-                    if (rc == ipc::make_offer) log(ansi::clr(greenlt, "Group focus offer accepted by hwnd=", utf::to_hex(target)));
-                    else                       log(ansi::err("Failed to offer group focus to hwnd=", utf::to_hex(target)));
+                    auto [group_copy, contains] = mfocus.copy_group(target_window); // Note: Win32 changes focus on any click.
+                    auto group_view = view{ (char*)group_copy.data(), group_copy.size() * sizeof(group_copy[0]) };
+                    if (!contains) // Toggle focus.
+                    {
+                        if constexpr (debug_foci) log(ansi::clr(greenlt, " sending ipc::main_focus to hwnd=", utf::to_hex(target_window)));
+                        if (window_post_message(target_window, ipc::main_focus, group_view)) // Try to join the target_window.
+                        {
+                            keybd_send_state_to(target_window);
+                            mfocus.insert(target_window); // Self update.
+                            send_join_focus_excluding(group_copy, target_window); // Update the rest of neighbors on success.
+                            mouse_release();
+                            ok = true;
+                        }
+                    }
+                    else
+                    {
+                        if constexpr (debug_foci) log(ansi::clr(greenlt, " sending ipc::pass_focus to hwnd=", utf::to_hex(target_window)));
+                        window_post_command(target_window, ipc::pass_focus);
+                        ok = true;
+                    }
+                    if constexpr (debug_foci)
+                    {
+                        if (!ok) log(ansi::err("Failed to send the group focus command to hwnd=", utf::to_hex(target_window)));
+                    }
                 }
             }
-            mouse_release();
-        }
-        void keybd_send_block(view block)
-        {
-            auto target_list = mfocus.copy();
-            auto local_hwnd = (ui32)master.hWnd;
-            auto state_data = COPYDATASTRUCT{ .dwData = ipc::pass_state, .cbData = (DWORD)vkstat.size(), .lpData = (void*)vkstat.data() };
-            auto input_data = COPYDATASTRUCT{ .dwData = ipc::pass_input, .cbData = (DWORD)block.size(),  .lpData = (void*)block.data()  };
-            for (auto target : target_list) // Send to group focused targets.
-            {
-                if (target != local_hwnd)
-                if (ipc::pass_state != ::SendMessageW((HWND)(arch)target, WM_COPYDATA, (WPARAM)local_hwnd, (LPARAM)&state_data)
-                 || ipc::pass_input != ::SendMessageW((HWND)(arch)target, WM_COPYDATA, (WPARAM)local_hwnd, (LPARAM)&input_data))
-                {
-                    mfocus.erase(target); // Drop failed targets.
-                }
-            }
+            return ok;
         }
         void window_sync_taskbar(si32 new_state)
         {
@@ -6481,10 +6774,73 @@ namespace netxs::gui
             sync_clipboard(); // Clipboard should be in sync at (before) startup.
         }
 
-        //todo static
-        cont window_recv_command(arch lParam) { auto& data = *(COPYDATASTRUCT*)lParam; return cont{ .cmd = (si32)data.dwData, .ptr = data.lpData, .len = data.cbData }; }
-        void window_send_command_impl(arch target, si32 command, arch lParam = {}) { ::SendMessageW((HWND)target, WM_USER, command, lParam); }
-        void window_post_command(arch target, si32 command, arch lParam = {}) { ::PostMessageW((HWND)target, WM_USER, command, lParam); }
+        cont window_recv_command(arch lParam)
+        {
+            auto lock = std::lock_guard{ repost_mutex };
+            while (repost_queue.size())
+            {
+                auto payload = std::move(repost_queue.front());
+                repost_queue.pop_front();
+                if (payload.cmd == lParam) // Filter out broken payloads.
+                {
+                    return payload;
+                }
+            }
+            return cont{};
+        }
+        si32 window_repost_message(arch lParam)
+        {
+            auto lock = std::lock_guard{ repost_mutex };
+            auto& data = *(COPYDATASTRUCT*)lParam;
+            auto command = (si32)data.dwData;
+            auto rawdata = std::span{ (byte*)data.lpData, (size_t)data.cbData };
+            auto payload = cont{ .cmd = command, .buf = { rawdata.begin(), rawdata.end() } }; // Make a copy (+allocation).
+            payload.ptr = (decltype(payload.ptr))payload.buf.data();
+            payload.len = (decltype(payload.len))payload.buf.size();
+            repost_queue.emplace_back(std::move(payload));
+            ::PostMessageW((HWND)master.hWnd, WM_USER, ipc::cmd_w_data, command);
+            return command;
+        }
+        bool window_post_message(arch target_id, si32 command, view block = {})
+        {
+            if constexpr (debug_foci) if (command == ipc::main_focus)
+            {
+                auto target_list = std::span<ui32>{ (ui32*)block.data(), block.size() / sizeof(ui32) };
+                auto s = utf::fprint("sending focus_group to id=%%:\n", utf::to_hex_0x(target_id));
+                for (auto t : target_list) s += "  " + utf::to_hex_0x(t) + (t == master.hWnd ? " <- this\n" : "\n");
+                log<faux>(s);
+            }
+            auto local_hwnd = (ui32)master.hWnd;
+            auto state_data = COPYDATASTRUCT{ .dwData = (ui32)command, .cbData = (DWORD)block.size(), .lpData = (void*)block.data() };
+            auto result = DWORD_PTR{};
+            auto ok = ::SendMessageTimeoutW((HWND)target_id, WM_COPYDATA, (WPARAM)local_hwnd, (LPARAM)&state_data,
+                                                                        SMTO_ABORTIFHUNG | SMTO_NORMAL, 100, &result); // 100ms timeout to avoid any deadlocks.
+            return ok && command == (si32)result;
+        }
+        void window_post_command(arch target, si32 command, arch lParam = {})
+        {
+            ::PostMessageW((HWND)target, WM_USER, command, lParam);
+        }
+        void focus_enqueue(bool new_state)
+        {
+            keybd_read_vkstat(); // It must be called on the current thread.
+            if constexpr (debug_foci) log("focus_enqueue: %% state=%% ctrl_pressed()=%%", ipc::str(ipc::wmsg_focus), new_state, ctrl_pressed());
+            if (!new_state)
+            {
+                keybd_reset_deadkey(); // Force reset deadkey state if it is. Windows doesn't reset deadkey state when refocusing but all other platforms do.
+                mouse_release(); // Reset our capture state to ensure reliable re-capture.
+            }
+            else if (ctrl_pressed()) // Case where the mouse hovers over the next group focused window.
+            {
+                mouse_capture(by::keybd); // ReCapture mouse if Ctrl modifier is pressed (to catch Ctrl+AnyClick outside the window).
+            }
+            activated_by_ctrl_click = !(mfocus.is_os_focused() && mfocus.focused()); // To ignore mouse click until refocus be handled from queue.
+            if (mfocus.try_set_os_focused(new_state, window_get_focused())) // Repost if not refocused.
+            {
+                if constexpr (debug_foci) log("  do focus event repost...");
+                window_post_command(master.hWnd, ipc::wmsg_focus, new_state);
+            }
+        }
         rect window_get_fs_area(rect window_area)
         {
             auto enum_proc = [](HMONITOR /*unnamedParam1*/, HDC /*unnamedParam2*/, LPRECT monitor_rect_ptr, LPARAM pair_ptr)
@@ -6547,7 +6903,7 @@ namespace netxs::gui
             auto window_proc = [](HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
             {
                 //log("\tmsg=", utf::to_hex(msg), " wP=", utf::to_hex(wParam), " lP=", utf::to_hex(lParam), " hwnd=", utf::to_hex(hWnd));
-                auto w = (winbase*)::GetWindowLongPtrW(hWnd, GWLP_USERDATA);
+                auto w = (window*)::GetWindowLongPtrW(hWnd, GWLP_USERDATA);
                 if (!w) return ::DefWindowProcW(hWnd, msg, wParam, lParam);
                 auto stat = LRESULT{};
                 static auto hi = [](auto n){ return (si32)(si16)((n >> 16) & 0xffff); };
@@ -6575,9 +6931,9 @@ namespace netxs::gui
                     case WM_MOUSEHWHEEL:      w->mouse_wheel(-(fp32)hi(wParam), 1);              break;
                     case WM_CAPTURECHANGED:   w->mouse_catch_outside();                          break; // Catch outside clicks.
                     case WM_ACTIVATEAPP:      if (wParam == TRUE) w->window_make_focused();      break; // Do focus explicitly: Sometimes WM_SETFOCUS follows WM_ACTIVATEAPP, sometime not. explorer.exe gives us focus (w/o WM_SETFOCUS) when other window minimizing.
-                    case WM_SETFOCUS:         if (wParam != (arch)hWnd) w->focus_event(true);    break; // Don't refocus. ::SetFocus calls twice wnd_proc(WM_KILLFOCUS+WM_SETFOCUS).
-                    case WM_KILLFOCUS:        if (wParam != (arch)hWnd) w->focus_event(faux);    break; // Don't refocus.
-                    case WM_COPYDATA:         stat = w->run_command(ipc::cmd_w_data, lParam);    break; // Receive command with data.
+                    case WM_SETFOCUS:         if (wParam != (arch)hWnd) w->focus_enqueue(true);  break; // Don't refocus. ::SetFocus calls twice wnd_proc(WM_KILLFOCUS+WM_SETFOCUS).
+                    case WM_KILLFOCUS:        if (wParam != (arch)hWnd) w->focus_enqueue(faux);  break; // Don't refocus.
+                    case WM_COPYDATA:         stat = w->window_repost_message(lParam);           break; // Repost an asynchronously received (via ::SendMessage) message with data (make it sync).
                     case WM_USER:             stat = w->run_command(wParam, lParam);             break; // Receive command.
                     case WM_CLIPBOARDUPDATE:  w->book_clipboard();                               break; // Schedule clipboard update.
                     case WM_INPUTLANGCHANGE:  w->keybd_sync_layout();                            break;
@@ -6681,7 +7037,7 @@ namespace netxs::gui
             }
             else if (cell_size)
             {
-                ::SetWindowLongPtrW(hWnd, GWLP_USERDATA, (LONG_PTR)(winbase*)this);
+                ::SetWindowLongPtrW(hWnd, GWLP_USERDATA, (LONG_PTR)(window*)this);
                 //todo enable_acrylic(hWnd, argb{ 0x40'ff0000 });
             }
             s.hWnd = (arch)hWnd;
@@ -6794,7 +7150,8 @@ namespace netxs::gui
         fp2d                                 current_mouse_pos;      // window: Current mouse coor.
         ui16                                 master_pointer_id{};    // window: Master mouse device id for mouse capturing/releasing.
         ui16                                 captured_pointer_id{};  // window: Lasted captured master mouse device id.
-        bool                                 is_focused_window{};    // window: Master (wm) window has input focus.
+        bool                                 is_hovered_window{};    // window: Visible window is hovered by mouse pointer.
+        bool                                 is_foreground_window{}; // window: Master (fg) window is foreground window (or=1).
         twod                                 hidden_coor;            // window: Safe coordinates where hidden windows can be moved.
         flag                                 block_mouse_movement{}; // window: Flag blocking mouse movement event processing (discarding).
         std::unordered_map<ui32, peer_state> recv_buffers;           // window: Buffers for receiving fragmented messages from neighboring windows (multifocus).
@@ -7022,9 +7379,26 @@ namespace netxs::gui
                 }
             });
         }
+        void _set_focus(ui32 window_id, ui32 requestor_win_id = {}) // Acquire/forward input focus.
+        {
+            if constexpr (debug_foci) log("  _set_focus(): dest=%%", utf::to_hex_0x(window_id));
+            // This doesn't work (focus is immediately returned back by WM).
+            //session.sendrq(x11::req::set_input_focus{ .window_id = window_id,
+            //                                          //.time      = 0 });
+            //                                          .time      = last_x11_timestamp });
+            if (!requestor_win_id) requestor_win_id = (ui32)master.hWnd;
+            session.sendrq(x11::req::send_event{ .destination_id = session.root_window_id,
+                                                 .event_mask     = 0x00180000, // SubstructureNotifyMask | SubstructureRedirectMask
+                                                 .event_type     = x11::event::ClientMessage,
+                                                 .originator_id  = window_id,
+                                                 .message_type   = session.atom_net_active_window,
+                                                 .serial         = 1u,                 // source: 1 - app, 2 - pager/taskbar
+                                                 .command        = last_x11_timestamp, // timestamp
+                                                 .lParam         = requestor_win_id });// requestor_win
+        }
         auto _is_foreground_window()
         {
-            return fsmode != winstate::minimized && (is_focused_window || ontop_state);
+            return is_foreground_window;
         }
         void _trigger_to_update_alwaysontop(text& batch_buffer, layer& s) // Trigger for reordering the system-wide windows with enabled AlwaysOnTop, if any exist.
         {
@@ -7143,48 +7517,25 @@ namespace netxs::gui
                 });
             }
         }
+        auto _check_foreground_state()
+        {
+            auto new_state = fsmode != winstate::minimized && (ontop_state || mfocus.focused());
+            auto changed = std::exchange(is_foreground_window, new_state) != is_foreground_window;
+            if (changed)
+            {
+                _toggle_foreground();
+            }
+            return changed;
+        }
         auto _check_has_vtmx_property(arch target_id)
         {
-            auto result = faux;
-            // Check if destination can reply (has "VTMX" atom).
-            auto lock = std::lock_guard{ session.sync_mutex };
-            if constexpr (debugmode) log("_check_has_vtmx_property: seq=%%", session.sync_sequence_counter + (ui16)1);
-            auto seq_num = session.syncrq(session.sync_buffer, x11::req::get_property{ .window_id   = (ui32)target_id,
-                                                                                       .property    = session.atom_vtmx,
-                                                                                       .prop_type   = session.atom_cardinal,
-                                                                                       .long_length = 1 });
-            session.sync_x11connection->send(session.sync_buffer);
-            auto ev = x11::event::any{};
-            while (session.sync_x11connection->recv_all((char*)&ev, sizeof(ev)).size() == sizeof(ev))
-            {
-                auto type = ev.type & 0x7f;
-                if (type == x11::event::Error)
-                {
-                    if constexpr (debugmode) log("get_property atom_vtmx error: %%", session.get_error(ev));
-                }
-                else if ((type == x11::event::Reply || type == x11::event::GenericEvent) && ev.length)
-                {
-                    session.sync_buffer.assign(ev.length * 4, '\0');
-                    if (session.sync_x11connection->recv_all(session.sync_buffer.data(), session.sync_buffer.size()).size() == session.sync_buffer.size())
-                    {
-                        auto reply = netxs::start_lifetime_as<x11::req::get_property::reply>(ev);
-                        if (reply.format == sizeof(ui32) * 8 && reply.prop_type == session.atom_vtmx) // format == 0 means that property not found.
-                        if (netxs::start_lifetime_as<si32>(session.sync_buffer.data())) // ==1
-                        {
-                            result = true; // Has vtmx property.
-                        }
-                    }
-                }
-                if (ev.sequence == seq_num) break;
-            }
-            session.sync_buffer.clear();
-            return result;
+            return !!session.sync_get_window_property_type(target_id, session.atom_vtmx);
         }
         void _post_command(arch target_id, si32 command, arch lParam = {})
         {
             if (target_id)
             {
-                if constexpr (debugmode) log("_post_command: seq=%% target_id=%% command=%%", session.sync_sequence_counter + (ui16)1, utf::to_hex(target_id), command);
+                if constexpr (debugmode) log("_post_command: seq=%% target_id=%% command=%%", session.sync_sequence_counter + (ui16)1, utf::to_hex_0x(target_id), command);
                 session.syncrq(x11::req::send_event{ .destination_id = (ui32)target_id,
                                                      .event_type     = x11::event::ClientMessage,
                                                      .originator_id  = 0,
@@ -7193,58 +7544,75 @@ namespace netxs::gui
                                                      .lParam         = (ui32)lParam }); // wParam, lParam.
             }
         }
-        auto _send_command(arch target_id, si32 command, arch lParam = {})
+        auto _wait_reply(ui16 serial)
         {
             auto result = 0u;
-            if (target_id && _check_has_vtmx_property(target_id)) // Check if destination can reply (has "VTMX" atom).
+            auto ev = x11::event::any{};
+            while (session.sync_x11connection->recv_all((char*)&ev, sizeof(ev)).size() == sizeof(ev))
             {
-                // Send command.
-                auto lock = std::lock_guard{ session.sync_mutex };
-                auto serial = session.sync_sequence_counter + (ui16)1;
-                if constexpr (debugmode) log("_send_command: seq=%%", session.sync_sequence_counter + (ui16)1);
-                session.syncrq(session.sync_buffer, x11::req::send_event{ .destination_id = (ui32)target_id,
-                                                                          .event_type     = x11::event::ClientMessage,
-                                                                          .originator_id  = session.sync_msg_window_id,
-                                                                          .message_type   = session.atom_vtmx,
-                                                                          .serial         = (ui16)serial,
-                                                                          .command        = (ui32)command,
-                                                                          .lParam         = (ui32)lParam }); // wParam, lParam.
-                session.sync_x11connection->send(session.sync_buffer);
-                auto ev = x11::event::any{};
-                while (session.sync_x11connection->recv_all((char*)&ev, sizeof(ev)).size() == sizeof(ev))
+                auto type = ev.type & 0x7F;
+                if (session._sync_filter_unexpected(ev) && type == x11::event::ClientMessage)
                 {
-                    auto type = ev.type & 0x7F;
-                    if (type == x11::event::Error)
+                    auto reply = netxs::start_lifetime_as<x11::req::send_event::reply>(ev);
+                    if (reply.serial       == serial
+                     && reply.message_type == session.atom_vtmx
+                     && reply.command      == (ui32)ipc::send_reply)
                     {
-                        log("%%Send command error: %%", prompt::x11, session.get_error(ev));
-                    }
-                    else if (type == x11::event::ClientMessage)
-                    {
-                        auto reply = netxs::start_lifetime_as<x11::req::send_event::reply>(ev);
-                        if (reply.serial == (ui16)serial)
-                        {
-                            result = reply.lParam; // Has vtmx property.
-                            break;
-                        }
-                    }
-                    else if ((type == x11::event::Reply || type == x11::event::GenericEvent) && ev.length)
-                    {
-                        session.sync_buffer.assign(ev.length * 4, '\0');
-                        if (session.sync_x11connection->recv_all(session.sync_buffer.data(), session.sync_buffer.size()).size() != session.sync_buffer.size())
-                        {
-                            log(ansi::err("%%Send command error: Unexpected reply length", prompt::x11));
-                            break;
-                        }
+                        result = reply.lParam; // Got reply.
+                        break;
                     }
                 }
-                session.sync_buffer.clear();
             }
             return result;
+        }
+        bool _post_message(arch target_id, si32 command, view block, auto wait_proc)
+        {
+            if (target_id && _check_has_vtmx_property(target_id)) // Check if destination can reply (has "VTMX" atom).
+            {
+                auto lock = std::lock_guard{ session.sync_mutex };
+                auto serial = (ui16)(session.sync_sequence_counter + 1);
+                if constexpr (debugmode) log("_post_message: command=%% (%%) block.size()=%% seq=%%", ipc::str(command), command, block.size(), session.sync_sequence_counter + (ui16)1);
+                auto ptr = block.data();
+                auto len = block.size();
+                auto packet = x11::req::send_event{ .destination_id = (ui32)target_id,
+                                                    .event_type     = x11::event::ClientMessage,
+                                                    .originator_id  = session.sync_msg_window_id,
+                                                    .message_type   = session.atom_vtmx,
+                                                    .serial         = serial,
+                                                    .command        = (ui32)ipc::cmd_w_data,
+                                                    .lParam         = (ui32)(len + sizeof(ui32)/*command*/) };
+                packet.data32[0] = (ui32)command;
+                if (len > 0)
+                {
+                    auto step = std::min(sizeof(ui32), len);
+                    std::memcpy((char*)&packet.data32[1], ptr, step);
+                    len -= step;
+                    ptr += step;
+                }
+                session.syncrq(session.sync_buffer, packet);
+                while (len)
+                {
+                    auto step = std::min(len, sizeof(ui32) * 6);
+                    std::memcpy(&packet.message_type, ptr, step);
+                    if (len < sizeof(ui32) * 6)
+                    {
+                        std::memset((char*)&packet.message_type + len, 0, sizeof(ui32) * 6 - len);
+                    }
+                    len -= step;
+                    ptr += step;
+                    session.syncrq(session.sync_buffer, packet);
+                }
+                session.sync_x11connection->send(session.sync_buffer);
+                session.sync_buffer.clear();
+                wait_proc(serial);
+                return true;
+            }
+            return faux;
         }
         void _keybd_request_state() // Request pressed keys and leds.
         {
             auto lock = std::lock_guard{ session.sync_mutex };
-            if constexpr (debugmode) log("query_keymap and get_keyboard_control: seq1=%% seq2=%%", session.sync_sequence_counter + (ui16)1, session.sync_sequence_counter + (ui16)2);
+            //if constexpr (debugmode) log("query_keymap and get_keyboard_control: seq1=%% seq2=%%", session.sync_sequence_counter + (ui16)1, session.sync_sequence_counter + (ui16)2);
             auto seq_num1 = session.syncrq(session.sync_buffer, x11::req::query_keymap{}); // Request pressed keys.
             auto seq_num2 = session.syncrq(session.sync_buffer, x11::req::xkb::get_state{ .major_opcode = session.xkb_major_opcode }); // Request led state.
             session.sync_x11connection->send(session.sync_buffer);
@@ -7259,7 +7627,7 @@ namespace netxs::gui
                 }
                 else if (type == x11::event::Reply || type == x11::event::GenericEvent)
                 {
-                    if constexpr (debugmode) log("got reply: seq=%% ev.length=%% ev.length*4=%% type=%%", ev.sequence, ev.length, ev.length * 4, type);
+                    //if constexpr (debugmode) log("got reply: seq=%% ev.length=%% ev.length*4=%% type=%%", ev.sequence, ev.length, ev.length * 4, type);
                     if (ev.length)
                     {
                         auto rest = ev.length * 4;
@@ -7278,14 +7646,13 @@ namespace netxs::gui
                         if (ev.sequence == seq_num1)
                         {
                             auto reply = netxs::start_lifetime_as<x11::req::query_keymap::reply>(session.sync_buffer.data());
-                            if constexpr (debugmode) log("recieved vkstat");
+                            //if constexpr (debugmode) log("recieved vkstat");
                             std::memcpy(vkstat.data(), &reply.keys, vkstat.size());
                         }
                         else if (ev.sequence == seq_num2)
                         {
                             auto reply = netxs::start_lifetime_as<x11::req::xkb::get_state::reply>(session.sync_buffer.data());
-                            auto current_layout = reply.group;
-                            if constexpr (debugmode) log("recieved led_bits=%% current_layout=%%", utf::to_bin(reply.locked_mods), (si32)current_layout);
+                            //if constexpr (debugmode) log("recieved led_bits=%% current_layout=%%", utf::to_bin(reply.locked_mods), (si32)reply.group);
                             _set_keyboard_led_state(reply.locked_mods);
                         }
                     }
@@ -7627,10 +7994,7 @@ namespace netxs::gui
         {
             auto state = keybd_test_state();
             auto changed = std::exchange(keymod, state) != keymod;
-
-            if (keymod & mods::anyCtrl) mouse_capture(by::keybd); // Capture mouse if Ctrl modifier is pressed (to catch Ctrl+AnyClick outside the window).
-            else                        mouse_release(by::keybd);
-
+            keybd_test_ctrl();
             auto& gear = *stream.gears;
             if ((changed || gear.ctlstat != keymod))
             {
@@ -7739,11 +8103,11 @@ namespace netxs::gui
         si32 keybd_conv_keyid2media(si32 /*keyid*/) { return 0; }
         si32 keybd_conv_media2keyid(si32 /*mediakey*/) { return input::key::undef; }
         bool keybd_read_media(si16 /*cmd*/, ui16 /*uDevice*/, ui16 /*dwKeys*/) { return 0; }
-        void keybd_load_vkstat(void* ptr, ui32 len)
+        void keybd_load_vkstat(view new_vkstat)
         {
-            if (len == sizeof(vkstat))
+            if (new_vkstat.size() == sizeof(vkstat))
             {
-                std::memcpy(vkstat.data(), ptr, sizeof(vkstat));
+                std::memcpy(vkstat.data(), new_vkstat.data(), sizeof(vkstat));
             }
         }
         void keybd_print_vkstat(text s)
@@ -7775,7 +8139,11 @@ namespace netxs::gui
             //keybd_print_vkstat("keybd_read_vkstat");
             //tslink.set_focus();
         }
-        void keybd_send_block(view /*block*/) {}
+        view keybd_view_vkstat()
+        {
+            auto vkstat_shadow = view{ (char*)vkstat.data(), vkstat.size() * sizeof(vkstat[0]) };
+            return vkstat_shadow;
+        }
         void _keybd_turn_layout(ui32 layout_id)
         {
             if (layout_id >= layouts.size()) layout_id = 0;
@@ -7833,7 +8201,6 @@ namespace netxs::gui
             log("%%Keyboard layout changed to ", prompt::gui, utf::adjust(utf::to_hex(layout_id), 8, "0", true));
             winbase::keybd_sync_layout();
         }
-        void keybd_reset_deadkey(arch /*hkl*/ = {}) {}
         bool layer_create(layer& s, twod win_coord = {}, twod grid_size = {}, dent border_dent = {}, twod cell_size = {})
         {
             auto is_master = &s == &master;
@@ -7859,6 +8226,7 @@ namespace netxs::gui
             s.wm_hdc  = session.new_resource_id();
             if (is_master)
             {
+                session.wm_window_id = (ui32)master.wm_hWnd; // ==s.wm_hWnd
                 grid_size /= cell_size;
                 s.effective_area = rect{ win_coord, grid_size * cell_size } + border_dent;
             }
@@ -8158,13 +8526,20 @@ namespace netxs::gui
             //todo multi-monitor setup
             return rect{ dot_00, session.x11_display_size };
         }
-        void window_send_command_impl(arch target_id, si32 command, arch lParam = {})
+        bool window_post_message(arch target_id, si32 command, view block)
         {
-            _send_command(target_id, command, lParam);
+            if constexpr (debug_foci) if (command == ipc::main_focus)
+            {
+                auto target_list = std::span<ui32>{ (ui32*)block.data(), block.size() / sizeof(ui32) };
+                auto s = utf::fprint("sending focus_group to id=%%:\n", utf::to_hex_0x(target_id));
+                for (auto t : target_list) s += "  " + utf::to_hex_0x(t) + (t == master.hWnd ? " <- this\n" : "\n");
+                log<faux>(s);
+            }
+            return _post_message(target_id, command, block, noop{});
         }
         void window_post_command(arch target_id, si32 command, arch lParam = {})
         {
-            if constexpr (debugmode) log("window_post_command: target_id=0x%% command=%%", utf::to_hex(target_id), command);
+            if constexpr (debugmode) log("window_post_command: target_id=%% command=%% (%%)", utf::to_hex_0x(target_id), ipc::str(command), command);
             _post_command(target_id, command, lParam);
         }
         cont window_recv_command(arch lParam)
@@ -8174,55 +8549,38 @@ namespace netxs::gui
             auto crop = cont{ .cmd = command, .ptr = received_data.data() + sizeof(si32), .len = (ui32)(received_data.size() - sizeof(si32)) };
             return crop;
         }
-        void window_make_foreground()
+        void _window_make_exposed()
         {
-            //todo
-            return;
-            //session.send_batch([&](auto& batch_buffer)
-            //{
-            //    if constexpr (debugmode) log("Try to make window foreground");
-            //    //todo revise: this changes only logic Z-order (mouse input only), but keep visible order intact
-            //    for (auto& l : layers)
-            //    {
-            //        auto& s = l.get();
-            //        session.accumrq(batch_buffer, x11::req::configure_window{ .window_id = (ui32)s.fg_hWnd },
-            //                                      x11::req::configure_window::payload{ .stack_mode = x11::req::configure_window::Above });
-            //    }
-            //    //session.accumrq(batch_buffer, x11::req::configure_window{ .window_id = (ui32)(ui32)master.fg_hWnd },
-            //    //                              x11::req::configure_window::payload{ .stack_mode = x11::req::configure_window::Above });
-            //    //todo revise: this makes window resizing be center-based for some reason
-            //    session.accumrq(batch_buffer, x11::req::set_input_focus{ .window_id = (ui32)master.fg_hWnd });
-            //});
+            session.send_batch([&](auto& batch_buffer)
+            {
+                if constexpr (debugmode) log("Make window exposed (request to set ontop): master.hWnd=%%", utf::to_hex_0x(master.hWnd));
+                for (auto& l : layers)
+                {
+                    auto& s = l.get();
+                    session.accumrq(batch_buffer, x11::req::configure_window{ .window_id = (ui32)s.fg_hWnd },
+                                x11::req::configure_window::payload{ .stack_mode = x11::req::configure_window::Above });
+                }
+            });
         }
-        void window_make_focused_impl()
+        void window_make_foreground(ui32 target_id)
         {
-            //todo
-            //if constexpr (debugmode)
-            //{
-            //    log("Try to set input focus");
-            //    session.sendrq(x11::req::set_input_focus{ .window_id = (ui32)master.wm_hWnd, .time = last_x11_timestamp }, {}, [&](auto& ev, view /*payload*/)
-            //    {
-            //        if (ev.type == x11::event::Error)
-            //        {
-            //            log("Failed to set focus");
-            //        }
-            //    });
-            //}
-            //else
-            //{
-            //    session.sendrq(x11::req::set_input_focus{ .window_id = (ui32)master.wm_hWnd, .time = last_x11_timestamp });
-            //}
+            if constexpr (debug_foci) log("  window_make_foreground(focus+expose): dest=%%", utf::to_hex_0x(target_id));
+            _set_focus(target_id);
+            window_post_command(target_id, ipc::expose_win);
         }
-        void window_make_exposed() {}
+        ui32 window_get_focused()
+        {
+            auto focused_window_id = session.sync_get_input_focus();
+            return focused_window_id;
+        }
+        void window_make_exposed()
+        {
+            _window_make_exposed();
+        }
         void window_make_topmost(bool state)
         {
-            auto old_fg_state = _is_foreground_window();
             ontop_state = state;
-            if (old_fg_state != _is_foreground_window())
-            {
-                _toggle_foreground();
-            }
-            else if (!state && _is_foreground_window()) // Trigger system-wide z-reordering if AlwaysOnTop is off.
+            if (!_check_foreground_state() && !state && _is_foreground_window()) // Trigger system-wide z-reordering if AlwaysOnTop is off.
             {
                 session.send_batch([&](auto& batch_buffer)
                 {
@@ -8253,7 +8611,7 @@ namespace netxs::gui
         void _reply_command(ui32 originator_id, ui32 serial, ui32 result)
         {
             if (!originator_id) return;
-            if constexpr (debugmode) log("_reply_command: seq=%%", session.sync_sequence_counter + (ui16)1);
+            //if constexpr (debugmode) log("_reply_command: seq=%%", session.sync_sequence_counter + (ui16)1);
             session.syncrq(x11::req::send_event{ .destination_id = originator_id,
                                                  .event_type     = x11::event::ClientMessage,
                                                  .originator_id  = 0,
@@ -8284,7 +8642,10 @@ namespace netxs::gui
                 auto ev = netxs::start_lifetime_as<x11::event::any>(read_buffer.data());
                 auto type = ev.type & 0x7F;
                 auto synthetic = !!(ev.type & 0x80);
-                if constexpr (debugmode) if (type != x11::event::GenericEvent) log("%%seq=%% event=%% (%%)", prompt::x11, ev.sequence, session.event_str(type), type);
+                if constexpr (debugmode) if (type != x11::event::GenericEvent && type != session.shm_completion_event)
+                {
+                    //log("%%seq=%% event=%% (%%)", prompt::x11, ev.sequence, session.event_str(type), type);
+                }
                 //if constexpr (debugmode)
                 //{
                 //    if (session.received_replies[ev.sequence].load(std::memory_order_acquire))
@@ -8331,7 +8692,7 @@ namespace netxs::gui
                 {
                     auto ex = netxs::start_lifetime_as<x11::event::expose_event>(read_buffer.data());
                     auto dirty_region = rect{{ ex.x, ex.y }, { ex.width, ex.height }};
-                    if constexpr (debugmode) log("Expose event: window_id=0x%% region=%% left_count=%% is_foreground_window=%%", utf::to_hex(ex.window_id), dirty_region, ex.count, _is_foreground_window());
+                    //if constexpr (debugmode) log("Expose event: window_id=0x%% region=%% left_count=%% is_foreground_window=%%", utf::to_hex(ex.window_id), dirty_region, ex.count, _is_foreground_window());
                     if (!_is_foreground_window())
                     for (auto& l : layers)
                     {
@@ -8372,7 +8733,7 @@ namespace netxs::gui
                 {
                     auto cn = netxs::start_lifetime_as<x11::event::configure_notify>(read_buffer.data());
                     auto new_area = rect{{ cn.x, cn.y }, { cn.width, cn.height }};
-                    if constexpr (debugmode) log("Window reconfigured: window_id=%% event_window_id=%% area=%% or=%% synth=%%", utf::to_hex(cn.window_id), utf::to_hex(cn.event_window_id), new_area, (si32)cn.override_redirect, (si32)synthetic);
+                    //if constexpr (debugmode) log("Window reconfigured: window_id=%% event_window_id=%% area=%% or=%% synth=%%", utf::to_hex(cn.window_id), utf::to_hex(cn.event_window_id), new_area, (si32)cn.override_redirect, (si32)synthetic);
                     if (cn.window_id == session.root_window_id)
                     {
                         if (session.x11_display_size != new_area.size)
@@ -8468,11 +8829,11 @@ namespace netxs::gui
                         auto dst = peer.received_data.data() + peer.received_bytes;
                         std::memcpy(dst, src, step);
                         peer.received_bytes += step;
-                        if constexpr (debugmode) log("WIN32_WM_USER: Append existing buffer from originator_id=0x%% recvd=%% rest=%% total=%%", utf::to_hex(originator_id), peer.received_bytes, peer.received_data.size() - peer.received_bytes, peer.received_data.size());
+                        //if constexpr (debugmode) log("WIN32_WM_USER: Append existing buffer from originator_id=0x%% recvd=%% rest=%% total=%%", utf::to_hex(originator_id), peer.received_bytes, peer.received_data.size() - peer.received_bytes, peer.received_data.size());
                         if (peer.received_bytes == data_length) // Done.
                         {
                             auto result = run_command(ipc::cmd_w_data, originator_id);
-                            _reply_command(originator_id, peer.serial, (ui32)result);
+                            _reply_command(originator_id, peer.serial, result);
                             peer.received_bytes = 0;
                             peer.received_data.clear();
                         }
@@ -8481,38 +8842,38 @@ namespace netxs::gui
                     {
                         auto command = (arch)msg.command;
                         auto lParam  = (arch)msg.lParam;
-                        if constexpr (debugmode) log("%%WIN32_WM_USER cmd=%% (%%) lParam=%%", prompt::x11, ipc::str(command), command, lParam);
-                        if (command == ipc::cmd_w_data) // msg.lParam contains data length.
+                        if constexpr (debugmode) log("%%WIN32_WM_USER cmd=%% (%%) lParam=%%", prompt::x11, ipc::str(command), command, utf::to_hex_0x(lParam));
+                        if (command == ipc::cmd_w_data) // msg.lParam contains data length when command == ipc::cmd_w_data.
                         {
                             auto data_length = (size_t)lParam;
                             auto& peer = recv_buffers[originator_id];
                             peer.received_data.resize(data_length);
                             auto dst = peer.received_data.data();
-                            auto src = (char*)&msg.data32[0];
+                            auto src = (char*)&msg.data32[0]; // x11::req::send_event::reply::data32[0] contains real command id.
                             auto step = std::min((size_t)4 * 2/*first packet payload*/, data_length);
                             std::memcpy(dst, src, step);
                             peer.received_bytes = step;
                             peer.serial = msg.serial;
                             if (data_length == peer.received_bytes) // Single packet.
                             {
-                                auto result = run_command(command, lParam);
+                                auto result = run_command(command, originator_id);
                                 peer.received_bytes = 0;
                                 peer.received_data.clear();
                                 if (peer.received_data.capacity() > 4096)
                                 {
                                     peer.received_data.shrink_to_fit();
                                 }
-                                _reply_command(msg.originator_id, msg.serial, (ui32)result);
+                                _reply_command(originator_id, msg.serial, result);
                             }
                         }
                         else if (command != ipc::send_reply)
                         {
                             auto result = run_command(command, lParam);
-                            _reply_command(msg.originator_id, msg.serial, (ui32)result);
+                            _reply_command(originator_id, msg.serial, result);
                         }
                     }
                     else if (msg.message_type == session.atom_wm_protocols
-                            && msg.serial       == session.atom_wm_delete_window)
+                          && msg.serial       == session.atom_wm_delete_window)
                     {
                         // - User somehow closes window via window manager.
                         // - window_shutdown().
@@ -8523,7 +8884,7 @@ namespace netxs::gui
                 else if (type == x11::event::PropertyNotify) // Tracking global refocus and remote clipboard INCR.
                 {
                     auto e = netxs::start_lifetime_as<x11::event::property_notify>(read_buffer.data());
-                    if constexpr (debugmode)
+                    if constexpr (faux && debugmode)
                     {
                         if (e.window_id == session.sync_msg_window_id) // To avoid deadlock on session.sync_mutex in get_atom_name().
                         {
@@ -8558,15 +8919,7 @@ namespace netxs::gui
                                     if (ontop_window_id != master.wm_hWnd) // Do nothing if our window triggers the event.
                                     {
                                         auto lock_ui = bell::sync();
-                                        session.send_batch([&](auto& batch_buffer)
-                                        {
-                                            for (auto& l : layers)
-                                            {
-                                                auto& s = l.get();
-                                                session.accumrq(batch_buffer, x11::req::configure_window{ .window_id = (ui32)s.fg_hWnd },
-                                                            x11::req::configure_window::payload{ .stack_mode = x11::req::configure_window::Above });
-                                            }
-                                        });
+                                        _window_make_exposed();
                                     }
                                 }
                             });
@@ -8590,8 +8943,9 @@ namespace netxs::gui
                                 {
                                     auto active_window = netxs::start_lifetime_as<ui32>(payload.data());
                                     if constexpr (debugmode) log("%%  Got reply: refocus: active_window=0x%% seq=%%", prompt::x11, utf::to_hex(active_window), reply.sequence);
-                                    auto our_resource_id = (active_window & ~session.s.resource_id_mask) == session.s.resource_id_base;
-                                    auto focus_changed = is_focused_window == !our_resource_id;
+                                    auto our_resource_id = session.is_our_resource_id(active_window);
+                                    auto os_focused = mfocus.is_os_focused();
+                                    auto focus_changed = os_focused == !our_resource_id;
                                     if (focus_changed)
                                     {
                                         auto focused = !!our_resource_id;
@@ -8716,7 +9070,7 @@ namespace netxs::gui
                         if (session.x11connection->recv_all(read_buffer.data() + x11::recv_packet_size, tail_size).size() == tail_size)
                         {
                             auto be = netxs::start_lifetime_as<x11::req::xpresent::base>(read_buffer.data());
-                            if constexpr (debugmode) log(ansi::hi("XPresent Notify evtype=%% length=%%"), be.evtype, be.length);
+                            //if constexpr (debugmode) log(ansi::hi("XPresent Notify evtype=%% length=%%"), be.evtype, be.length);
                             if (be.evtype == x11::req::xpresent::ConfigureNotify)
                             {
                                 auto cf = netxs::start_lifetime_as<x11::req::xpresent::configure_notify>(read_buffer.data());
@@ -8736,14 +9090,14 @@ namespace netxs::gui
                             else if (be.evtype == x11::req::xpresent::CompleteNotify)
                             {
                                 auto cm = netxs::start_lifetime_as<x11::req::xpresent::complete_notify>(read_buffer.data());
-                                if constexpr (debugmode) log(ansi::hi("PresentCompleteNotify:"),
-                                    "\n\t serial    = ",   (ui32)cm.serial,
-                                    "\n\t kind      = ",   (ui32)cm.kind,
-                                    "\n\t mode      = ",   (ui32)cm.mode,
-                                    "\n\t event_id  = 0x", utf::to_hex(cm.event_id),
-                                    "\n\t window_id = 0x", utf::to_hex(cm.window_id),
-                                    "\n\t ust       = ",   cm.ust,
-                                    "\n\t msc       = ",   cm.msc);
+                                //if constexpr (debugmode) log(ansi::hi("PresentCompleteNotify:"),
+                                //    "\n\t serial    = ",   (ui32)cm.serial,
+                                //    "\n\t kind      = ",   (ui32)cm.kind,
+                                //    "\n\t mode      = ",   (ui32)cm.mode,
+                                //    "\n\t event_id  = 0x", utf::to_hex(cm.event_id),
+                                //    "\n\t window_id = 0x", utf::to_hex(cm.window_id),
+                                //    "\n\t ust       = ",   cm.ust,
+                                //    "\n\t msc       = ",   cm.msc);
                                 current_msc = cm.msc;
                                 session.received_replies[cm.serial & 0xFFFF].store(faux, std::memory_order_release);
                             }
@@ -8909,7 +9263,7 @@ namespace netxs::gui
                     });
                     continue;
                 }
-                //else if (type == session.xkb_first_event && is_focused_window) // XKB Notify.
+                //else if (type == session.xkb_first_event && mfocus.is_os_focused()) // XKB Notify.
                 //{
                 //    auto xkb_ev = netxs::start_lifetime_as<x11::req::xkb::event::any>(read_buffer.data());
                 //    if (xkb_ev.xkb_type == x11::req::xkb::event::MapNotify) // Layout changed.
@@ -8976,12 +9330,13 @@ namespace netxs::gui
         }
         void window_shutdown()
         {
+            window_pass_focus();
             _close_command((ui32)master.hWnd);
         }
         void window_cleanup() { /*do nothing on X11*/ }
         void window_set_title(view utf8)
         {
-            x11::session_ptr->window_set_title(master.wm_hWnd, utf8);
+            session.window_set_title(master.wm_hWnd, utf8);
         }
         fp2d mouse_get_pos()
         {
@@ -8992,9 +9347,9 @@ namespace netxs::gui
             captured_pointer_id = master_pointer_id;
             if constexpr (debugmode)
             {
-                x11::session_ptr->sendrq<x11::req::xi2::grab_device>({ .major_opcode = x11::session_ptr->xi2_major_opcode,
-                                                                       .window_id    = (ui32)master.wm_hWnd,
-                                                                       .device_id    = master_pointer_id }, {},
+                session.sendrq<x11::req::xi2::grab_device>({ .major_opcode = session.xi2_major_opcode,
+                                                             .window_id    = (ui32)master.wm_hWnd,
+                                                             .device_id    = master_pointer_id }, {},
                 [&](auto& ev, view payload)
                 {
                     if (ev.type != x11::event::Error)
@@ -9011,22 +9366,60 @@ namespace netxs::gui
             }
             else
             {
-                x11::session_ptr->sendrq<x11::req::xi2::grab_device>({ .major_opcode = x11::session_ptr->xi2_major_opcode,
-                                                                       .window_id    = (ui32)master.wm_hWnd,
-                                                                       .device_id    = master_pointer_id });
+                session.sendrq<x11::req::xi2::grab_device>({ .major_opcode = session.xi2_major_opcode,
+                                                             .window_id    = (ui32)master.wm_hWnd,
+                                                             .device_id    = master_pointer_id });
             }
         }
         void mouse_release_impl()
         {
-            x11::session_ptr->sendrq<x11::req::xi2::ungrab_device>({ .major_opcode = x11::session_ptr->xi2_major_opcode,
-                                                                     .device_id    = captured_pointer_id });
+            session.sendrq<x11::req::xi2::ungrab_device>({ .major_opcode = session.xi2_major_opcode,
+                                                           .device_id    = captured_pointer_id });
         }
-        void mouse_catch_outside() {}
+        bool mouse_catch_outside(si32 button_id)
+        {
+            auto ok = faux;
+            auto ctrl_click = button_id == 1                                  // Detect Ctrl+LeftClick
+                           && !master.effective_area.hittest(mouse_get_pos()) // outside our window.
+                           && ctrl_pressed();                                 //
+            if (ctrl_click) // Try to join (or drop if focused) other window to our group focus.
+            {
+                if constexpr (debug_foci) log("Ctrl+Click outside the window");
+                if (auto target_window = session.sync_query_pointer()) // Get target_window id from the atom_vtmx property.
+                {
+                    ok = true;
+                    if constexpr (debug_foci) log(ansi::clr(greenlt, "The group focus command is accepted by hwnd=", utf::to_hex(target_window)));
+                    auto [group_copy, contains] = mfocus.copy_group(target_window);
+                    auto group_view = view{ (char*)group_copy.data(), group_copy.size() * sizeof(group_copy[0]) };
+                    if (!contains) // Toggle focus.
+                    {
+                        if constexpr (debug_foci) log(ansi::clr(greenlt, " sending ipc::main_focus to hwnd=", utf::to_hex(target_window)));
+                        if (window_post_message(target_window, ipc::main_focus, group_view)) // Try to join the target_window.
+                        {
+                            keybd_send_state_to(target_window);
+                            mfocus.insert(target_window);
+                            send_join_focus_excluding(group_copy, target_window); // Update the rest of neighbors on success.
+                        }
+                    }
+                    else
+                    {
+                        if constexpr (debug_foci) log(ansi::clr(greenlt, " sending ipc::pass_focus to hwnd=", utf::to_hex(target_window)));
+                        window_post_command(target_window, ipc::pass_focus);
+                    }
+                }
+                else
+                {
+                    log(ansi::err("Failed to send the group focus invite"));
+                }
+            }
+            return ok;
+        }
         bool input_read(view packet)
         {
             //if constexpr (debugmode) log("Beg ----------------------------------------");//, "Packet in hex:\n", utf::buffer_to_hex(packet, true));
             auto d = netxs::start_lifetime_as<x11::req::xi2::event::base>(packet.data());
             last_x11_timestamp = d.time;
+            //if constexpr (debug_foci) log("last_x11_timestamp=%%", last_x11_timestamp);
             auto device_id = d.deviceid;
             auto is_master = session.input_devices[d.deviceid].is_master;
             //if constexpr (debugmode) log("XInput2: %% evtype=%% deviceid=%% '%%' is_master=%%", x11::req::xi2::event::names[d.evtype], d.evtype, d.deviceid, session.input_devices[d.deviceid].name, is_master);
@@ -9100,6 +9493,8 @@ namespace netxs::gui
             {
                 if (d.evtype == x11::req::xi2::event::KeyPress || d.evtype == x11::req::xi2::event::KeyRelease)
                 {
+                    //last_x11_timestamp = d.time;
+                    //if constexpr (debug_foci) log("key: last_x11_timestamp=%%", last_x11_timestamp);
                     auto k = netxs::start_lifetime_as<x11::req::xi2::event::km>(packet.data());
                     auto is_pressed = d.evtype == x11::req::xi2::event::KeyPress;
                     auto keycode    = k.detail & 0xFF; // Native keycode.
@@ -9202,9 +9597,9 @@ namespace netxs::gui
                     }
                     if constexpr (debugmode)
                     {
-                        log("%%sourceid=%% '%%' Key%%: keycode=%% sym=%% name=%% test_name_to_sym=%% mods=0x%% leds=0x%% layout_idx=%%", prompt::x11, k.sourceid, session.input_devices[k.sourceid].name, is_pressed ? (repeated ? "Repeat" : "Press") : "Release", keycode, utf::to_hex(symcode), x11::key::sym_to_name(symcode), utf::to_hex(x11::key::name_to_sym(x11::key::sym_to_name(symcode))), utf::to_hex(k.mods.effective), utf::to_hex(led_state), (si32)layout_id);
-                        log("   mods:    pressed=%% latched=%% locked=%% effective=%%", utf::to_bin((byte)k.mods.pressed), utf::to_bin((byte)k.mods.latched), utf::to_bin((byte)k.mods.locked), utf::to_bin((byte)k.mods.effective));
-                        log(" layout:    pressed=%% latched=%% locked=%% effective=%%", (si32)k.group.base_group, (si32)k.group.latched, (si32)k.group.locked, (si32)k.group.effective);
+                        log("sourceid: %% '%%' Key%%: keycode=%% sym=%% name=%% test_name_to_sym=%% mods=0x%% leds=0x%% layout_idx=%%", k.sourceid, session.input_devices[k.sourceid].name, is_pressed ? (repeated ? "Repeat" : "Press") : "Release", keycode, utf::to_hex(symcode), x11::key::sym_to_name(symcode), utf::to_hex(x11::key::name_to_sym(x11::key::sym_to_name(symcode))), utf::to_hex(k.mods.effective), utf::to_hex(led_state), (si32)layout_id);
+                        log("    mods:    pressed=%% latched=%% locked=%% effective=%%", utf::to_bin((byte)k.mods.pressed), utf::to_bin((byte)k.mods.latched), utf::to_bin((byte)k.mods.locked), utf::to_bin((byte)k.mods.effective));
+                        log("  layout:    pressed=%% latched=%% locked=%% effective=%%", (si32)k.group.base_group, (si32)k.group.latched, (si32)k.group.locked, (si32)k.group.effective);
                         //keybd_print_vkstat("KeyPress");
                     }
                     _keybd_send_state(keycode, latin_keyall, modifiers, layout_id, virtcod, keystat, scancod, extflag, cluster);
@@ -9233,13 +9628,21 @@ namespace netxs::gui
                     }
                     if (d.evtype != x11::req::xi2::event::Motion && !emulated) // ButtonPress or ButtonRelease.
                     {
+                        //last_x11_timestamp = d.time;
+                        //if constexpr (debug_foci) log("btn: last_x11_timestamp=%%", last_x11_timestamp);
                         auto is_pressed = d.evtype == x11::req::xi2::event::ButtonPress;
                         auto button_id  = m.detail;
-                        if (ontop_state && !is_focused_window && is_pressed && (button_id <= 3 || button_id >= 8/*exclude mouse wheel*/)) // Forward the input focus to our main window.
+                        if (is_pressed && mouse_catch_outside(button_id)) // Group focus with another window by Ctrl+LeftClick
                         {
-                            if constexpr (debugmode) log(ansi::clr(tint::greenlt, utf::fprint("  Try to set focus by mouse click")));
-                            session.sendrq(x11::req::set_input_focus{ .window_id = (ui32)master.fg_hWnd, // master.wm_hWnd drops focus for unknown reason.
-                                                                      .time = last_x11_timestamp });
+                            return true;
+                        }
+                        else if (ontop_state && is_pressed && (button_id <= 3 || button_id >= 8/*exclude mouse wheel*/)) // Forward the input focus to our main window.
+                        {
+                            if (!mfocus.is_os_focused())
+                            {
+                                if constexpr (debugmode) log(ansi::clr(tint::greenlt, utf::fprint("  Try to set focus by mouse click")));
+                                _set_focus((ui32)master.wm_hWnd, m.event); // m.event == master.fg_hWnd
+                            }
                         }
                         if (is_pressed && !moved) // Sync mouse position before any click (click on unfocused window).
                         {
@@ -9304,65 +9707,75 @@ namespace netxs::gui
                     master_pointer_id = device_id;
                     auto f = netxs::start_lifetime_as<x11::req::xi2::event::focus>(packet.data());
                     auto hover = d.evtype == x11::req::xi2::event::Enter;
-                    if constexpr (debugmode) log("%%Hover: sourceid=%% '%%' mode=%% mods=0x%% leds=0x%% hover=%%", prompt::x11, f.sourceid, session.input_devices[f.sourceid].name, (si32)f.mode, utf::to_hex(f.mods.effective), utf::to_hex(f.mods.locked), (si32)hover);
-                    _set_keyboard_led_state(f.mods.locked); // Sync CapsLock/NumLock/ScrollLock.
-                    if (!hover && f.mode == 0/*Normal*/)
+                    if constexpr (debugmode) log("%%Hover: sourceid=%% '%%' mode=%% mods=0x%% leds=0x%% hover=%% event_id=%% child_id=%% detail=%%", prompt::x11, f.sourceid, session.input_devices[f.sourceid].name, (si32)f.mode, utf::to_hex(f.mods.effective), utf::to_hex(f.mods.locked), (si32)hover, utf::to_hex_0x(f.event_window_id), utf::to_hex_0x(f.child_window_id), (si32)f.detail);
+                    auto forced = hover;
+                    if (!hover && !mouse_captured() && f.event_window_id == master.wm_hWnd) // Check if pointer hits our visible window.
                     {
-                        mouse_leave();
+                        if (auto window_under_pointer = session.sync_query_pointer())
+                        {
+                            hover = session.is_our_resource_id(window_under_pointer);
+                        }
+                        forced = true;
                     }
-                    else if (!hover) // Sometimes, system reports nothing when mouse leaving (mouse moved +/- 1px w/o reporting).
+                    if (is_foreground_window == (f.event_window_id != master.wm_hWnd) || forced) // Filter out the events caused by capturing.
                     {
-                        //todo WL(XWL) only: They sometime (after drag) also return broken coords (+/- 1px):
-                        //session.sendrq(x11::req::query_pointer{ .window_id = session.root_window_id }, {},
-                        //[&](auto& ev, view payload)
-                        //{
-                        //    if (ev.type != x11::event::Error)
-                        //    {
-                        //        auto m = netxs::start_lifetime_as<x11::req::query_pointer::reply>(payload.data());
-                        //        auto coor = fp2d{ m.root_x, m.root_y };
-                        //        log(ansi::clr(tint::greenlt, "mouse sync at ", coor));
-                        //        _check_if_mouse_moved(coor, faux);
-                        //    }
-                        //});
-                        //session.sendrq(x11::req::xi2::query_pointer{ .major_opcode = session.xi2_major_opcode,
-                        //                                             .window_id    = (ui32)master.wm_hWnd,
-                        //                                             .device_id    = device_id }, {},
-                        //[&](auto& ev, view payload)
-                        //{
-                        //    if (ev.type != x11::event::Error)
-                        //    {
-                        //        auto m = netxs::start_lifetime_as<x11::req::xi2::query_pointer::reply>(payload.data());
-                        //        auto coor = fp2d{ m.root_x.to_fp32(), m.root_y.to_fp32() };
-                        //        log(ansi::clr(tint::greenlt, "mouse sync at ", coor));
-                        //        _check_if_mouse_moved(coor, faux);
-                        //    }
-                        //});
+                        _set_keyboard_led_state(f.mods.locked); // Sync CapsLock/NumLock/ScrollLock.
+                        auto changed = std::exchange(is_hovered_window, hover || mouse_captured()) != is_hovered_window;
+                        if (changed)
+                        {
+                            if constexpr (debugmode)
+                            {
+                                static auto i = 0;
+                                log(ansi::clr(magentalt, utf::fprint("Is_hovered changed to: %% i=%%", is_hovered_window, i++)));
+                            }
+                            if (is_hovered_window) // f.mode==0(Normal) when mouse leaving by moving out; f.mode!=0 when the mouse pointer is grabbed by another window on key down (captured).
+                            {
+                                session.query_device(f.sourceid); // Load current axes.
+                            }
+                            else
+                            {
+                                mouse_leave();
+                            }
+                        }
                     }
                 }
+                //else if (d.evtype == x11::req::xi2::event::RawButtonPress || d.evtype == x11::req::xi2::event::RawButtonRelease)
+                //{
+                //    if constexpr (debugmode) log(d.evtype == x11::req::xi2::event::RawButtonPress ? "RawButtonPress" : "RawButtonRelease");
+                //}
                 else if (d.evtype == x11::req::xi2::event::FocusIn || d.evtype == x11::req::xi2::event::FocusOut)
                 {
                     auto f = netxs::start_lifetime_as<x11::req::xi2::event::focus>(packet.data());
                     auto focused = d.evtype == x11::req::xi2::event::FocusIn;
-                    if constexpr (debugmode) log("%%Focus: root_win_id=0x%% event_win_id=0x%% child_win_id=0x%% \n\tsource_dev_id=%% '%%' mods=0x%% leds=0x%% focused=%% layout=%%", prompt::x11,
+                    if constexpr (debugmode)
+                    {
+                        auto window_under_pointer = session.sync_query_pointer();
+                        log("%%Focus: root_win_id=0x%% event_win_id=0x%% child_win_id=0x%% \n\tsource_dev_id=%% '%%' mods=0x%% leds=0x%% focused=%% layout=%% coor=%% buttons_len=%% window_under_pointer=%%", prompt::x11,
                         utf::to_hex(f.root_window_id), utf::to_hex(f.event_window_id), utf::to_hex(f.child_window_id),
-                        f.sourceid, session.input_devices[f.sourceid].name, utf::to_hex(f.mods.effective), utf::to_hex(f.mods.locked), (si32)focused, (si32)f.group.effective);
+                        f.sourceid, session.input_devices[f.sourceid].name, utf::to_hex(f.mods.effective), utf::to_hex(f.mods.locked), (si32)focused, (si32)f.group.effective, fp2d{ f.root_x.to_fp32(), f.root_y.to_fp32() }, f.buttons_len, utf::to_hex_0x(window_under_pointer));
+                    }
                     _set_keyboard_led_state(f.mods.effective); // Sync CapsLock/NumLock/ScrollLock.
-                    auto focus_changed = is_focused_window == !focused;
-                    if (focus_changed)
+                    if (focused != mfocus.is_os_focused())
                     {
                         if constexpr (debugmode) log(ansi::clr(tint::greenlt, utf::fprint("  Focus changed2: focused=%%", focused)));
-                        if (focused) restore_if_minimized();
-                        auto changed = std::exchange(is_focused_window, focused) != is_focused_window;
-                        if (!ontop_state && changed)
+                        if (focused)
                         {
-                            _toggle_foreground();
+                            keybd_read_vkstat();
                         }
-                        focus_event(focused);
+                        else
+                        {
+                            recv_buffers.clear();
+                            mouse_release();
+                        }
+                        focus_event(focused); //_post_command(master.hWnd, ipc::wmsg_focus, focused);
                     }
                 }
             }
-            //if constexpr (debugmode) log("End ----------------------------------------");
             return true;
+        }
+        void window_focus_updated()
+        {
+            _check_foreground_state();
         }
         void sync_os_settings()
         {
@@ -9390,16 +9803,15 @@ namespace netxs::gui
         si32 keybd_conv_keyid2media(si32 /*keyid*/) { return 0; }
         si32 keybd_conv_media2keyid(si32 /*mediakey*/) { return input::key::undef; }
         bool keybd_read_media(si16 /*cmd*/, ui16 /*uDevice*/, ui16 /*dwKeys*/) { return 0; }
-        void keybd_load_vkstat(void* /*ptr*/, ui32 /*len*/) {}
+        void keybd_load_vkstat(view /*new_vkstat*/) {}
         void keybd_wipe_vkstat() {}
         void keybd_read_vkstat() {}
         si32 keybd_read_state() { return 0; }
         si32 keybd_test_state() { return 0; }
         void keybd_print_vkstat(text /*s*/) {}
-        void keybd_send_block(view /*block*/) {}
+        view keybd_view_vkstat() { return view{}; }
         void keybd_turn_layout(ui32 /*hkl*/) {}
         void keybd_sync_layout() {}
-        void keybd_reset_deadkey(arch /*hkl*/ = {}) {}
         bool layer_create(layer& /*s*/, twod /*win_coord*/ = {}, twod /*grid_size*/ = {}, dent /*border_dent*/ = {}, twod /*cell_size*/ = {}) { return faux; }
         void layers_move() {}
         void layers_present() {}
@@ -9408,13 +9820,13 @@ namespace netxs::gui
         void layer_sync_bits(layer& /*s*/, rect /*area*/, bool /*zeroize*/ = faux) {}
         void window_sync_taskbar(si32 /*new_state*/) {}
         rect window_get_fs_area(rect window_area) { return window_area; }
-        void window_send_command_impl(arch /*target*/, si32 /*command*/, arch /*lParam*/ = {}) {}
+        bool window_post_message(arch /*target*/, si32 /*command*/, view /*block*/) { return bool{}; }
         void window_post_command(arch /*target*/, si32 /*command*/, arch /*lParam*/ = {}) {}
         cont window_recv_command(arch /*lParam*/) { return cont{}; }
-        void window_make_foreground() {}
-        void window_make_focused_impl() {}
+        void window_make_foreground(ui32 /*target_id*/) {}
         void window_make_exposed() {}
         void window_make_topmost(bool) {}
+        ui32 window_get_focused() { return ui32{}; }
         void window_message_pump() {}
         void window_initialize() {}
         void window_shutdown() {}
@@ -9423,7 +9835,7 @@ namespace netxs::gui
         fp2d mouse_get_pos() { return fp2d{}; }
         void mouse_capture_impl() {}
         void mouse_release_impl() {}
-        void mouse_catch_outside() {}
+        bool mouse_catch_outside(si32 /*button_id*/) { return faux; }
         void sync_os_settings() {}
     };
 }

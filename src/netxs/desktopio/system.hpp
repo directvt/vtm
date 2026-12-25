@@ -1282,14 +1282,15 @@ namespace netxs::os
             {
                 auto utf8value = text{};
                 auto required = DWORD{};
-                auto ret = ::RegGetValueW(hKey, lpSubKey, lpValue, RRF_RT_REG_SZ, nullptr, nullptr, &required); /* RRF_RT_REG_SZ: automatically converts REG_EXPAND_SZ to REG_SZ. */
+                auto ret = ::RegGetValueW(hKey, lpSubKey, lpValue, RRF_RT_REG_SZ, nullptr, nullptr, &required); // RRF_RT_REG_SZ: automatically converts REG_EXPAND_SZ to REG_SZ.
                 if (ret == ERROR_SUCCESS)
                 {
                     auto utf16value = wide(required / sizeof(wchr), 0);
                     ret = ::RegGetValueW(hKey, lpSubKey, lpValue, RRF_RT_REG_SZ, nullptr, (LPBYTE)utf16value.data(), &required);
                     if (ret == ERROR_SUCCESS)
                     {
-                        utf::to_utf(utf16value, utf8value);
+                        auto crop = wiew(utf16value.data()); // Drop all trailing nulls.
+                        utf::to_utf(crop, utf8value);
                     }
                 }
                 if (ret != ERROR_SUCCESS)
@@ -1381,9 +1382,9 @@ namespace netxs::os
                                 {
                                     if (valueBuffer[valueSize - 1] == '\0') valueSize--;
                                 }
-                                registry_item.name  = utf::to_utf(nameBuffer.data(), nameSize);
+                                registry_item.name = utf::to_utf(nameBuffer.data(), nameSize);
                                 registry_item.data = utf::to_utf(valueBuffer.data(), valueSize);
-                                registry_item.type  = type;
+                                registry_item.type = type;
                                 if (filter(registry_item))
                                 {
                                     co_yield registry_item; // Yield key values.
@@ -4444,7 +4445,7 @@ namespace netxs::os
                             }
                             if (answer.size())
                             {
-                                if (answer.find("u\x1b[") != text::npos) // Check the answer for "\x1b[?...u\x1b[...c". KKP is available.
+                                if (!(dtvt::vtmode & ui::console::nt) && answer.find("u\x1b[") != text::npos) // Check the answer for "\x1b[?...u\x1b[...c". KKP is available (Don't use KKP on windows).
                                 {
                                     dtvt::vtmode |= ui::console::vt_KKP;
                                 }
@@ -7090,7 +7091,32 @@ namespace netxs::os
                             if (utf8.back() == '\n') // Print the readline block after a new line only.
                             {
                                 clear();
-                                yield.add(utf8);
+                                // Add a timestamp to the beginning of this data block.
+                                auto stamp = std::array<char, 16>{}; // ({ '0', '0', ':', '0', '0', ':', '0', '0', '.', '0', '0', '0', '0', '0', '0', ' ' });
+                                stamp[15] = ' ';
+                                utf::now_to_timestamp(std::chrono::system_clock::now(), stamp);
+                                auto stamp_view = view{ stamp.data(), stamp.size() };
+                                yield.bld(true);
+                                yield.add(stamp_view);
+                                yield.bld(faux);
+                                stamp.fill(' ');
+                                auto next = faux;
+                                utf::split2(utf8, '\n', [&](auto line, bool last) // Replace every \n with \n+16spc in utf8.
+                                {
+                                    if (!last)
+                                    {
+                                        if (next) yield.add(stamp_view);
+                                        else next = true;
+                                        yield.add(line);
+                                        yield.add('\n');
+                                    }
+                                    else if (line.size())
+                                    {
+                                        if (next) yield.add(stamp_view);
+                                        yield.add(line);
+                                    }
+                                    return true;
+                                });
                                 print(faux);
                             }
                             else clear(utf8);

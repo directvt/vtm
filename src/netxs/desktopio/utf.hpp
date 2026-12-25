@@ -1869,15 +1869,20 @@ namespace netxs::utf
             return crop;
         }
     }
-    auto split2(view utf8, char delimiter, auto proc)
+    auto split2(view utf8, auto&& delimiter, auto proc) // Delimiter can be char/view/text.
     {
+        auto step = [&]
+        {
+            if constexpr (std::is_same_v<std::decay_t<decltype(delimiter)>, char>) return 1_sz;
+            else                                                                   return delimiter.size();
+        }();
         auto cur = 0_sz;
         auto pos = 0_sz;
         while ((pos = utf8.find(delimiter, cur)) != text::npos)
         {
             auto frag = view{ utf8.data() + cur, pos - cur };
             if (!proc(frag, faux)) return faux;
-            cur = pos + 1;
+            cur = pos + step;
         }
         auto end = view{ utf8.data() + cur, utf8.size() - cur };
         return proc(end, true);
@@ -2410,7 +2415,37 @@ namespace netxs::utf
         utf::trim_back(utf8, while_any_of);
         return temp.substr(utf8.size());
     }
-
+    // utf: Trim trailing spaces in text block.
+    void trim_spaces(text& utf8)
+    {
+        auto data = utf8.data();
+        auto size = utf8.size();
+        auto w = 0_sz;
+        auto chunk_start = 0_sz;
+        while (chunk_start < size)
+        {
+            auto found = (char const*)std::memchr(data + chunk_start, '\n', size - chunk_start);
+            auto nl_pos = found ? (size_t)(found - data) : size;
+            auto line_end = nl_pos;
+            auto has_crlf = nl_pos > chunk_start && data[nl_pos - 1] == '\r';
+            if (has_crlf) --line_end;
+            while (line_end > chunk_start && data[line_end - 1] == ' ')
+            {
+                --line_end;
+            }
+            auto text_len = line_end - chunk_start;
+            if (w != chunk_start && text_len)
+            {
+                std::memmove(data + w, data + chunk_start, text_len);
+            }
+            w += text_len;
+            if (nl_pos == size) break;
+            if (has_crlf) data[w++] = '\r';
+            data[w++] = '\n';
+            chunk_start = nl_pos + 1;
+        }
+        utf8.resize(w);
+    }
     // utf: Return front-trimmed copy of utf8.
     auto get_trimmed_front(view utf8, char c = ' ')
     {
@@ -2915,6 +2950,28 @@ namespace netxs::utf
         else if constexpr (std::is_same_v<Period, std::ratio<86400>>           ) return "d";
         else return "";
     }
+    void now_to_timestamp(auto t, auto& buff)
+    {
+        assert(buff.size() >= 15);
+        auto [hours, mins, secs, milli, micro] = datetime::breakdown(t);
+        auto put2 = [&](auto pos, auto v, char c)
+        {
+            buff[pos + 0] = (char)('0' + (v / 10));
+            buff[pos + 1] = (char)('0' + (v % 10));
+            buff[pos + 2] = c;
+        };
+        auto put3 = [&](auto pos, auto v)
+        {
+            buff[pos + 0] = (char)('0' + (v / 100));
+            buff[pos + 1] = (char)('0' + (v / 10) % 10);
+            buff[pos + 2] = (char)('0' + (v % 10));
+        };
+        put2(0,  hours, ':');
+        put2(3,  mins,  ':');
+        put2(6,  secs,  '.');
+        put3(9,  milli);
+        put3(12, micro);
+    }
     template<class Rep, class Period>
     auto& operator << (std::ostream& s, std::chrono::duration<Rep, Period> d)
     {
@@ -2922,12 +2979,9 @@ namespace netxs::utf
     }
     auto& operator << (std::ostream& s, time t)
     {
-        auto [hours, mins, secs, milli, micro] = datetime::breakdown(t);
-        return s << utf::adjust(std::to_string(hours), 2, '0', true) << ':'
-                 << utf::adjust(std::to_string(mins ), 2, '0', true) << ':'
-                 << utf::adjust(std::to_string(secs ), 2, '0', true) << '.'
-                 << utf::adjust(std::to_string(milli), 3, '0', true)
-                 << utf::adjust(std::to_string(micro), 3, '0', true);
+        auto buff = std::array<char, 15>{};
+        utf::now_to_timestamp(t, buff);
+        return s.write(buff.data(), buff.size());
     }
     auto& operator << (std::ostream& s, os::fs::file_time_type const& ftime)
     {

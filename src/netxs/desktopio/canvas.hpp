@@ -2626,7 +2626,6 @@ namespace netxs
                 //todo additionally consider UNIQUE ATTRIBUTES
                 uv.get<Mode, UseSGR>(base.uv, dest);
                 st.get<Mode, UseSGR>(base.st, dest);
-                //todo raw bitmap
             }
         }
         // cell: Render colored whitespaces instead of "░▒▓".

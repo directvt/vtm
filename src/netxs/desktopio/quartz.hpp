@@ -57,7 +57,7 @@ namespace netxs::datetime
         auto microseconds = datetime::round<ui32, std::chrono::microseconds>(t -= std::chrono::milliseconds{ milliseconds });
         return std::tuple{ days, hours, minutes, seconds, milliseconds, microseconds };
     }
-    auto breakdown(time t)
+    auto breakdown(auto t)
     {
         auto d = t.time_since_epoch();
         auto hours        = datetime::round<ui32, std::chrono::       hours>(d);

@@ -2938,7 +2938,7 @@ namespace netxs::input
                             csi_suffix = keyrec.KkpSuffix;
                         }
                         auto shift_pressed = mods_state & kkp::mod::shift;
-                        report_latinkey = report_latinkey && (keyrec.KkpIsFx || (shifted_uc && shift_pressed) || baselat_uc);
+                        report_latinkey = report_latinkey && ((keyrec.KkpIsFx && unshift_uc != 1) || (shifted_uc && shift_pressed) || baselat_uc);
                         report_upevents = report_upevents && key_status != kkp::keystate::pressed;
                         report_cdpoints = report_cdpoints && k.cluster.size() && k.cluster.front();
                         auto mods_or_upevent = mods_state || report_upevents;
