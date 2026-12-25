@@ -9820,13 +9820,13 @@ namespace netxs::gui
         void layer_sync_bits(layer& /*s*/, rect /*area*/, bool /*zeroize*/ = faux) {}
         void window_sync_taskbar(si32 /*new_state*/) {}
         rect window_get_fs_area(rect window_area) { return window_area; }
-        bool window_post_message(arch /*target*/, si32 /*command*/, view /*block*/) {}
+        bool window_post_message(arch /*target*/, si32 /*command*/, view /*block*/) { return bool{}; }
         void window_post_command(arch /*target*/, si32 /*command*/, arch /*lParam*/ = {}) {}
         cont window_recv_command(arch /*lParam*/) { return cont{}; }
         void window_make_foreground(ui32 /*target_id*/) {}
         void window_make_exposed() {}
         void window_make_topmost(bool) {}
-        ui32 window_get_focused() {}
+        ui32 window_get_focused() { return ui32{}; }
         void window_message_pump() {}
         void window_initialize() {}
         void window_shutdown() {}
