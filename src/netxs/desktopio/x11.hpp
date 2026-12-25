@@ -446,7 +446,8 @@ namespace netxs::x11
                 si16 win_x;
                 si16 win_y;
                 ui16 mask;
-                ui16 pad2;
+                ui16 pad1;
+                ui32 pad2;
             };
             byte opcode = 38; // 38: QueryPointer.
             byte pad    = 0;
@@ -3267,11 +3268,12 @@ namespace netxs::x11
                 {
                     auto qp = netxs::start_lifetime_as<x11::req::query_pointer::reply>(ev);
                     if constexpr (debugmode) log(ansi::clr(yellowlt, "query_pointer::reply:",
-                        "\n\t     same_screen=", (si32)qp.same_screen,
-                        "\n\t  root_window_id=", utf::to_hex(qp.root_window_id),
-                        "\n\t child_window_id=", utf::to_hex(qp.child_window_id),
-                        "\n\t       root_coor=", twod{ qp.root_x, qp.root_y },
-                        "\n\t        win_coor=", twod{ qp.win_x, qp.win_y }));
+                        "\n\t     same_screen: ", (si32)qp.same_screen,
+                        "\n\t  root_window_id: ", utf::to_hex(qp.root_window_id),
+                        "\n\t child_window_id: ", utf::to_hex(qp.child_window_id),
+                        "\n\t       root_coor: ", twod{ qp.root_x, qp.root_y },
+                        "\n\t        win_coor: ", twod{ qp.win_x, qp.win_y },
+                        "\n\t            mask: ", utf::to_bin(qp.mask)));
                     current_id = qp.child_window_id;
                     root_coor = twod{ qp.root_x, qp.root_y };
                 }
@@ -3418,6 +3420,17 @@ namespace netxs::x11
             sendrq<x11::req::change_window_attrs>({ .window_id = root_window_id },
                 x11::req::change_window_attrs::payload{ .event_mask = x11::event::mask::PropertyChange      // Track global input focus changes.
                                                                     | x11::event::mask::StructureNotify }); // Track root window size changes.
+            //auto event_mask_bits = 0u;
+            //event_mask_bits |= 1u << x11::req::xi2::event::RawButtonPress;
+            //event_mask_bits |= 1u << x11::req::xi2::event::RawButtonRelease;
+            //sendrq(x11::req::xi2::select_events{ .major_opcode = xi2_major_opcode,
+            //                                     .window_id    = root_window_id, },
+            //                                x11::req::xi2::select_events::payload
+            //                                {
+            //                                    .deviceid = x11::req::xi2::dev_type::all_master_devices,
+            //                                    .mask_len = 2,
+            //                                    .mask1    = event_mask_bits,
+            //                                });
         }
         auto sync_device_classes(ui16 num_classes, view& q)
         {

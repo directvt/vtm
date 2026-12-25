@@ -9739,13 +9739,21 @@ namespace netxs::gui
                         }
                     }
                 }
+                //else if (d.evtype == x11::req::xi2::event::RawButtonPress || d.evtype == x11::req::xi2::event::RawButtonRelease)
+                //{
+                //    if constexpr (debugmode) log(d.evtype == x11::req::xi2::event::RawButtonPress ? "RawButtonPress" : "RawButtonRelease");
+                //}
                 else if (d.evtype == x11::req::xi2::event::FocusIn || d.evtype == x11::req::xi2::event::FocusOut)
                 {
                     auto f = netxs::start_lifetime_as<x11::req::xi2::event::focus>(packet.data());
                     auto focused = d.evtype == x11::req::xi2::event::FocusIn;
-                    if constexpr (debugmode) log("%%Focus: root_win_id=0x%% event_win_id=0x%% child_win_id=0x%% \n\tsource_dev_id=%% '%%' mods=0x%% leds=0x%% focused=%% layout=%%", prompt::x11,
+                    if constexpr (debugmode)
+                    {
+                        auto window_under_pointer = session.sync_query_pointer();
+                        log("%%Focus: root_win_id=0x%% event_win_id=0x%% child_win_id=0x%% \n\tsource_dev_id=%% '%%' mods=0x%% leds=0x%% focused=%% layout=%% coor=%% buttons_len=%% window_under_pointer=%%", prompt::x11,
                         utf::to_hex(f.root_window_id), utf::to_hex(f.event_window_id), utf::to_hex(f.child_window_id),
-                        f.sourceid, session.input_devices[f.sourceid].name, utf::to_hex(f.mods.effective), utf::to_hex(f.mods.locked), (si32)focused, (si32)f.group.effective);
+                        f.sourceid, session.input_devices[f.sourceid].name, utf::to_hex(f.mods.effective), utf::to_hex(f.mods.locked), (si32)focused, (si32)f.group.effective, fp2d{ f.root_x.to_fp32(), f.root_y.to_fp32() }, f.buttons_len, utf::to_hex_0x(window_under_pointer));
+                    }
                     _set_keyboard_led_state(f.mods.effective); // Sync CapsLock/NumLock/ScrollLock.
                     if (focused != mfocus.is_os_focused())
                     {
@@ -9759,7 +9767,7 @@ namespace netxs::gui
                             recv_buffers.clear();
                             mouse_release();
                         }
-                        focus_event(focused);
+                        focus_event(focused); //_post_command(master.hWnd, ipc::wmsg_focus, focused);
                     }
                 }
             }
