@@ -1213,7 +1213,7 @@ namespace netxs::ui
                 vt.intro[ctrl::esc][esc_sos   ] = V{ p->sos(q); }; // ESC X ... ST  SOS.
                 vt.intro[ctrl::esc][esc_pm    ] = V{ p->_pm(q); }; // ESC ^ ... ST  PM.
 
-                vt.intro[ctrl::bs ] = V{ p->cub(q.pop_all(ctrl::bs )); };
+                vt.intro[ctrl::bs ] = V{ p->bsp(q.pop_all(ctrl::bs )); }; // Move cursor backward by n looking on decrwr (XTREVWRAP).
                 vt.intro[ctrl::del] = V{ p->del(q.pop_all(ctrl::del)); }; // Move backward and delete character under cursor with wrapping.
                 vt.intro[ctrl::tab] = V{ p->tab(q.pop_all(ctrl::tab)); };
                 vt.intro[ctrl::eol] = V{ p-> lf(q.pop_all(ctrl::eol)); }; // LF
@@ -2376,10 +2376,12 @@ namespace netxs::ui
     virtual void del(si32 n) = 0;
             // bufferbase: Move cursor by n in line.
     virtual void move(si32 n) = 0;
+            // bufferbase: Move cursor backward by n looking on decrwr (XTREVWRAP).
+    virtual void bsp(si32 n) = 0;
             // bufferbase: Move cursor forward by n.
     virtual void cuf(si32 n)
             {
-                if (n < 0) move(n);
+                if (n < 0 || owner.decrwr) move(n); // Allow forward wrapping by default ('llama.cpp cli' requires it).
                 else
                 {
                     parser::flush();
@@ -3142,6 +3144,11 @@ namespace netxs::ui
                 else if (coord.x > panel.x) wrapdn();
                 if      (coord.y < 0)        coord = dot_00;
                 else if (coord.y >= panel.y) coord = panel - dot_01;
+            }
+            // alt_screen: Move cursor backward by n looking on decrwr (XTREVWRAP).
+            void bsp(si32 n) override
+            {
+                owner.decrwr ? move(n) : cub(n);
             }
             // alt_screen: CSI n X  Erase/put n chars after cursor. Don't change cursor pos.
             void ech(si32 n, char c = '\0') override
@@ -5384,6 +5391,19 @@ namespace netxs::ui
             {
                 bufferbase::flush();
                 _fwd(n);
+            }
+            // scroll_buf: Move cursor backward by n looking on decrwr (XTREVWRAP).
+            void bsp(si32 n) override
+            {
+                bufferbase::flush();
+                if (owner.decrwr && batch.caret >= n) // Reverse wrapping is not permitted across a hard line break ('\n').
+                {
+                    _fwd(-n);
+                }
+                else
+                {
+                    cub(n);
+                }
             }
             // scroll_buf: CSI n X  Erase/put n chars after cursor. Don't change cursor pos.
             void ech(si32 n, char c = '\0') override
@@ -8259,6 +8279,7 @@ namespace netxs::ui
         bool       insmod; // term: Insert/replace mode.
         bool       decckm; // term: Cursor keys Application(true)/ANSI(faux) mode.
         bool       deccol; // term: Allow to toggle 80/132 window width (DECCOL).
+        bool       decrwr; // term: Reverse wraparound (the cursor in the 1st column with \b jumps to the last column of the previous line).
         bool       decsdm; // term: Sixel Display Mode. On sixel output: faux: Enable scroll (+move text cursor to the beginning of next line after image). True: Disable scroll (+don't move text cursor and trim sixel image by the scrolling region).
         bool       bpmode; // term: Bracketed paste mode.
         bool       unsync; // term: Viewport is out of sync.
@@ -9112,6 +9133,7 @@ namespace netxs::ui
             normal.brush.reset();
             follow[axis::Y] = true;
             _decset(25); // Cursor on.
+            _decset(45); // Enable reverse-wraparound (XTREVWRAP).
             _decrst(1); // Cursor keys ANSI mode.
             _decrst(5); // Disable inverted rendering (DECSCNM).
             _decrst(1000); // Disable mouse buttons reporting mode.
@@ -9157,6 +9179,9 @@ namespace netxs::ui
                     break;
                 case 40:   // Enable 80/132 toggle.
                     deccol = true;
+                    break;
+                case 45:   // Enable reverse-wraparound (XTREVWRAP).
+                    decrwr = true;
                     break;
                 case 80:   // Enable Sixel Display Mode (DECSDM). Don't move the text cursor and trim the image by the scrolling region.
                     decsdm = true;
@@ -9280,6 +9305,9 @@ namespace netxs::ui
                     break;
                 case 40:   // Disable 80/132 toggle.
                     deccol = faux;
+                    break;
+                case 45:   // Disable reverse-wraparound (XTREVWRAP).
+                    decrwr = faux;
                     break;
                 case 80:   // Disable Sixel Display Mode. Enable the text cursor to move, and the scrolling region to scroll.
                     decsdm = faux;
@@ -10440,6 +10468,7 @@ namespace netxs::ui
               insmod{ faux },
               decckm{ faux },
               deccol{ faux },
+              decrwr{ true },
               decsdm{ faux },
               bpmode{ faux },
               unsync{ faux },
