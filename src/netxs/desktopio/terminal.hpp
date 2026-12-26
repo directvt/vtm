@@ -2381,7 +2381,7 @@ namespace netxs::ui
             // bufferbase: Move cursor forward by n.
     virtual void cuf(si32 n)
             {
-                if (n < 0) move(n);
+                if (n < 0 || owner.decrwr) move(n); // Allow forward wrapping by default ('llama.cpp cli' requires it).
                 else
                 {
                     parser::flush();
