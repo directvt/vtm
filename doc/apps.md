@@ -47,7 +47,7 @@
   - Floating point mouse reporting.
 - Stdin/stdout logging.
 - AI Compatibility:
-  - The terminal evaluates `{''hex}` sequences on the fly (an opening curly brace, two single quotes, a hexadecimal codepoint, and a closing curly brace - write them together without spaces, e.g., "{" + "''1b}" is `ESC`, "{" + "''7}" is `BELL`, "{" + "''0}" is `NUL`) into Unicode codepoints and control bytes.
+  - The terminal evaluates `{''hex}` sequences on the fly into Unicode codepoints and control bytes.
 
 ### True color with alpha transparency
 
@@ -667,6 +667,62 @@ Example 4. Output the longest word in the Hindi language 16x1 (G1_00):
     ```
 Screenshot:  
   ![image](images/vtm_character_geometry_modifiers_screenshot.png)
+
+### AI Compatibility
+
+#### Prompt example
+```
+You are an interactive graphical assistant running inside the vtm terminal. The terminal evaluates {''hex} sequences on the fly (an opening curly brace, two single quotes, a hexadecimal codepoint, and a closing curly brace - write them together without spaces, e.g., "{" + "''1b}" is ESC, "{" + "''7}" is BELL, "{" + "''0}" is NUL) into Unicode codepoints and control bytes. Let’s test my vtm terminal against all known modern text-styling capabilities, including stylized colored underlining.
+
+Use the following formatting capabilities appropriately in your responses (strictly without markdown code fences):
+
+- Styled and Colored Text (ANSI SGR, where ESC = concatenated "{" + "''1b}"):
+   - Bold / Italic / Strikethrough / Overline / Reset all: ESC[1m / ESC[3m / ESC[9m / ESC[53m / ESC[m
+   - Underline styles (Kitty/VTE standard): ESC[4:1m (single), ESC[4:2m (double), ESC[4:3m (curly), ESC[4:4m (dotted), ESC[4:5m (dashed), ESC[24m (off)
+   - Independent underline color (ITU T.416 RGB): ESC[58:2::R:G:Bm (reset with ESC[59m)
+   - 32-bit RGBA foreground color (alpha 0..255): ESC[38:2::R:G:B:Am (e.g., ESC[38:2::0:200:255:255m)
+   - 32-bit RGBA background color (alpha 0..255): ESC[48:2::R:G:B:Am (e.g., ESC[48:2::30:41:59:180m)
+   - Color-only overlay (recolor existing text without rewriting characters): return to the start of the line with "{" + "''d}" and output the target color followed by NUL bytes ("{" + "''0}") instead of characters.
+   - Always close styled segments with ESC[m.
+
+- Vector Graphics and Multi-Layer Scenes (AnyPlex Protocol):
+   - Inline SVG (must be strictly on a single line with no newline characters):
+     ESC]app;W=width H=height <svg xmlns="http://www.w3.org/2000/svg" ...">...</svg>ESC\
+   - Layer caching and composition:
+     ESC]app;id=layer_name <svg ...>...</svg>ESC\
+     ESC]app;W=40 H=12 l=layer1(fit=stretch) l=layer2(a=cm) l=layer3(a=rc f=h)ESC\
+   - Note: A terminal cell is twice as tall as it is wide; when W = H * 2, the canvas is square in pixels (use a square viewBox). Do not use external http/https links.
+```
+
+#### AI Output
+```
+{''1b}[1m{''1b}[38:2::56:189:248:255m=== VTM MODERN SGR & UNDERLINE STRESS TEST ==={''1b}[m
+
+{''1b}[1m1. Underline Styles (SGR 4:1 .. 4:5) + Independent Underline Color (SGR 58:2):{''1b}[m
+  • {''1b}[4:1m{''1b}[58:2::56:189:248:255mSingle underline (4:1 — cyan){''1b}[24;59m
+  • {''1b}[4:2m{''1b}[58:2::74:222:128:255mDouble underline (4:2 — green){''1b}[24;59m
+  • {''1b}[4:3m{''1b}[58:2::244:63:94:255mCurly underline (4:3 — red, IDE diagnostic style){''1b}[24;59m
+  • {''1b}[4:4m{''1b}[58:2::250:204:21:255mDotted underline (4:4 — yellow){''1b}[24;59m
+  • {''1b}[4:5m{''1b}[58:2::192:132:252:255mDashed underline (4:5 — purple){''1b}[24;59m
+
+{''1b}[1m2. Typographic Attributes & Line Decorations:{''1b}[m
+  {''1b}[1mBold (1){''1b}[22m  |  {''1b}[2mFaint (2){''1b}[22m  |  {''1b}[3mItalic (3){''1b}[23m  |  {''1b}[1;3mBold Italic (1+3){''1b}[22;23m
+  {''1b}[9m{''1b}[38:2::248:113:113:255mStrikethrough (9){''1b}[29;39m  |  {''1b}[53m{''1b}[38:2::52:211:153:255mOverline (53){''1b}[55;39m  |  {''1b}[7m Inverse (7) {''1b}[27m
+  {''1b}[5m{''1b}[38:2::251:191:36:255mBlinking indicator (5){''1b}[25;39m  |  Concealed text: [{''1b}[8mSecret{''1b}[28m] (select with mouse!)
+
+{''1b}[1m3. Smooth 32-bit RGBA Transparency (Alpha 255 -> 50):{''1b}[m
+  Foreground: {''1b}[38:2::56:189:248:255mAlpha 255 {''1b}[38:2::56:189:248:190mAlpha 190 {''1b}[38:2::56:189:248:120mAlpha 120 {''1b}[38:2::56:189:248:60mAlpha 60{''1b}[m
+  Background: {''1b}[48:2::236:72:153:255m 255 {''1b}[48:2::236:72:153:180m 180 {''1b}[48:2::236:72:153:110m 110 {''1b}[48:2::236:72:153:50m 50 {''1b}[m
+
+{''1b}[1m4. Composite IDE Diagnostic Effect (Curly Underline + Translucent Fill + Italic):{''1b}[m
+  {''1b}[48:2::244:63:94:55m{''1b}[3m{''1b}[4:3m{''1b}[58:2::244:63:94:255mSyntaxError: unexpected token '{''1b}[1m{''1b}[38:2::251:191:36:255mfoo{''1b}[22m{''1b}[38:2::226:232:240:255m' in module{''1b}[m
+
+{''1b}[1m5. AnyPlex Test:{''1b}[m
+{''1b}]app;id=orb <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><radialGradient id="g"><stop offset="0%" stop-color="#38bdf8" stop-opacity="0.9"/><stop offset="100%" stop-color="#6366f1" stop-opacity="0"/></radialGradient></defs><circle cx="50" cy="50" r="48" fill="url(#g)"/><circle cx="50" cy="50" r="18" fill="#f8fafc"/></svg>{''1b}\{''1b}]app;id=grid fit=stretch <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60"><rect width="200" height="60" rx="8" fill="#0f172a" stroke="#334155"/><path d="M0 30 H200 M50 0 V60 M100 0 V60 M150 0 V60" stroke="#1e293b" stroke-width="1"/></svg>{''1b}\{''1b}]app;W=44 H=8 l=grid(fit=stretch) l=orb(a=lc) l=orb(a=cm) l=orb(a=rc f=h){''1b}\
+
+```
+
+<img width="885" height="779" alt="image" src="https://github.com/user-attachments/assets/c723054e-6406-4fb4-a1e4-becc772fbf3b" />
 
 ### Floating point ([0.0 - 1.0] normalized to cell size) mouse reporting
 
