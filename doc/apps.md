@@ -46,6 +46,8 @@
   - Per process (not per process name) Windows Command Prompt (cmd.exe) input history, aka "Line input" or "Cooked read".
   - Floating point mouse reporting.
 - Stdin/stdout logging.
+- AI Compatibility:
+  - The terminal evaluates `{''hex}` sequences on the fly (an opening curly brace, two single quotes, a hexadecimal codepoint, and a closing curly brace - write them together without spaces, e.g., "{" + "''1b}" is `ESC`, "{" + "''7}" is `BELL`, "{" + "''0}" is `NUL`) into Unicode codepoints and control bytes.
 
 ### True color with alpha transparency
 
