@@ -40,6 +40,16 @@ namespace netxs::utf
 {
     using ctrl = unidata::cntrls;
 
+    constexpr auto _hex_lut = []
+    {
+        auto t = std::array<byte, 256>{};
+        t.fill(0xFF);
+        for (auto c = '0'; c <= '9'; ++c) t[c] = c - '0';
+        for (auto c = 'a'; c <= 'f'; ++c) t[c] = 10 + (c - 'a');
+        for (auto c = 'A'; c <= 'F'; ++c) t[c] = 10 + (c - 'A');
+        return t;
+    }();
+
     template<size_t N>
     struct _fixed_string
     {
@@ -1540,6 +1550,77 @@ namespace netxs::utf
 
             return utf8.size() - step;
         }
+    }
+    // utf: Replace {''hex} with codepoints in UTF-8 and return any incomplete trailing "{''..." sequence.
+    auto evaluate_codepoints(text& utf8)
+    {
+        auto pending = text{};
+        if (utf8.size() > 4)
+        if (auto pos = utf8.find('{'); pos != text::npos)
+        {
+            auto head = utf8.data();
+            auto tail = head + utf8.size();
+            auto src = head + pos;
+            auto dst = src;
+            auto end = tail - 4; // Min 5 bytes: "{''0}".
+            if (src < end)
+            {
+                do
+                {
+                    if (src[1] == '\'' && src[2] == '\'') // Check prefix "{''".
+                    {
+                        auto p = src + 3;
+                        auto limit = (tail - p > 8) ? p + 8 : tail; // Max 8 hex-digits.
+                        auto cp = 0u;
+                        auto digits = 0_sz;
+                        while (p < limit)
+                        {
+                            auto val = utf::_hex_lut[(byte)*p];
+                            if (val == 0xFF) break;
+                            cp = (cp << 4) | val;
+                            ++digits;
+                            ++p;
+                        }
+                        if (digits > 0 && p < tail && *p == '}' && cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF)) // Check closing '}' and codepoint validity.
+                        {
+                            _to_utf(dst, cp);
+                            src = p + 1;
+                        }
+                        else
+                        {
+                            *dst++ = *src++;
+                        }
+                    }
+                    else
+                    {
+                        *dst++ = *src++;
+                    }
+                    if (auto next_brace = (char*)std::memchr(src, '{', (size_t)(tail - src)))
+                    {
+                        auto chunk_len = (size_t)(next_brace - src);
+                        if (dst != src)
+                        {
+                            std::memmove(dst, src, chunk_len);
+                        }
+                        dst += chunk_len;
+                        src = next_brace;
+                    }
+                    else // Move the rest.
+                    {
+                        auto chunk_len = (size_t)(tail - src);
+                        if (dst != src)
+                        {
+                            std::memmove(dst, src, chunk_len);
+                        }
+                        dst += chunk_len;
+                        break;
+                    }
+                }
+                while (src < end);
+                utf8.resize((size_t)(dst - head));
+            }
+        }
+        return pending;
     }
     template<class Result = si32>
     auto length(view utf8)

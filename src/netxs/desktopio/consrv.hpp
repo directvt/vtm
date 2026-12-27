@@ -3172,6 +3172,7 @@ struct impl : consrv
                 codec.decode(scroll_handle.toANSI, scroll_handle.toUTF8);
             }
 
+            auto pending = utf::evaluate_codepoints(scroll_handle.toUTF8);
             if (auto crop = ansi::purify(scroll_handle.toUTF8))
             {
                 auto active = scroll_handle.link == &uiterm.target || scroll_handle.link == uiterm.target; // Target buffer can be changed during vt execution (eg: switch to altbuf).
@@ -3188,6 +3189,7 @@ struct impl : consrv
                 log("\trest: ", ansi::hi(utf::debase<faux, faux>(scroll_handle.toUTF8)),
                   "\n\tsize: ", scroll_handle.toUTF8.size());
             }
+            scroll_handle.toUTF8 += pending;
             packet.reply.count = datasize;
         }
         else log("\tunexpected: packet.packsz=%val1% answer.readoffset=%val2%", packet.packsz, answer.readoffset());
@@ -5167,9 +5169,11 @@ struct consrv : ipc::stdcon
             if (shot && alive())
             {
                 flow += shot;
+                auto pending = utf::evaluate_codepoints(flow);
                 auto crop = ansi::purify(flow);
                 terminal.ondata(crop);
                 flow.erase(0, crop.size()); // Delete processed data.
+                flow += pending;
             }
             else break;
         }
