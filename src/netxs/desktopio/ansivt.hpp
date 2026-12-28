@@ -2079,19 +2079,24 @@ namespace netxs::ansi
     qiew purify(qiew utf8)
     {
         if (utf8.empty()) return utf8;
-        if (auto pos = utf8.rfind('\x1b'); pos != text::npos) // Looking for ESC.
+        auto head = utf8.begin();
+        auto search_end = utf8.end();
+        while (search_end != head)
         {
-            auto head = utf8.begin();
-            auto tail = utf8.end();
+            auto pos = view{ head, search_end }.rfind('\x1b');
+            if (pos == text::npos)
+            {
+                break; // ESC not found.
+            }
             auto prev = head + pos;
+            auto tail = utf8.end();
             auto next = prev;
             if (++next != tail) // Check chars after ESC.
             {
                 auto c = *next;
                 if (c == '\\') // ST
                 {
-                    utf::purify(utf8); // All ok.
-                    return utf8;
+                    break; // All ok.
                 }
                 else if (c == '[') // CSI
                 {
@@ -2102,9 +2107,9 @@ namespace netxs::ansi
                     }
                     if (next == tail) // Incomplete CSI.
                     {
-                        utf8 = { head, prev }; // Exclude incomplete sequence.
-                        return utf8;
+                        return { head, prev }; // Exclude incomplete sequence.
                     }
+                    break; // Valid CSI.
                 }
                 else if (c == 'P'  // DCS ESC P ... ST
                       || c == 'X'  // SOS ESC X ... ST
@@ -2113,18 +2118,13 @@ namespace netxs::ansi
                 {
                     while (++next != tail) // Looking for BEL.
                     {
-                        auto cmd = *next;
-                        if (cmd == 0x07) break;
+                        if (*next == 0x07) break;
                     }
-                    if (next != tail) // BEL found.
+                    if (next == tail) // BEL not found.
                     {
-                        utf::purify(utf8); // All ok.
+                        return { head, prev }; // Exclude incomplete sequence.
                     }
-                    else
-                    {
-                        utf8 = { head, prev }; // Exclude incomplete sequence.
-                    }
-                    return utf8;
+                    break; // All ok.
                 }
                 else if (c == ']') // OSC
                 {
@@ -2137,30 +2137,24 @@ namespace netxs::ansi
                         {
                             if (tail - step < 8)
                             {
-                                utf8 = { head, prev }; // Exclude incomplete sequence.
+                                return { head, prev }; // Exclude incomplete sequence.
                             }
-                            else
-                            {
-                                utf::purify(utf8);
-                            }
-                            return utf8;
+                            break; // All ok.
                         }
                         else if (c == 'R') // Reset linux console palette.
                         {
-                            utf::purify(utf8);
-                            return utf8;
+                            break; // All ok.
                         }
                     }
                     while (++next != tail) // Looking for BEL.
                     {
-                        auto cmd = *next;
-                        if (cmd == 0x07) break;
+                        if (*next == 0x07) break;
                     }
                     if (next == tail)
                     {
-                        utf8 = { head, prev }; // Exclude incomplete sequence.
-                        return utf8;
+                        return { head, prev }; // Exclude incomplete sequence.
                     }
+                    break;
                 }
                 // Check ESC + byte + rest:
                 else if (c == '('  // G0SET VT100  ESC ( c  94 characters
@@ -2176,9 +2170,9 @@ namespace netxs::ansi
                 {
                     if (++next == tail)
                     {
-                        utf8 = { head, prev }; // Exclude incomplete sequence.
-                        return utf8;
+                        return { head, prev }; // Exclude incomplete sequence.
                     }
+                    break;
                 }
                 // Check ESC + byte: ESC 7 8 D E H M ...
                 else if (c == '6'  // Back index, DECBI
@@ -2206,22 +2200,26 @@ namespace netxs::ansi
                       || c == 'W'  // EPA
                       || c == 'Z') // Return ID
                 {
-                    if (++next == tail) return utf8;
+                    break;
                 }
                 else
                 {
-                    utf8 = { head, prev }; // Exclude incomplete sequence.
-                    return utf8;
+                    return { head, prev }; // Exclude incomplete/unknown sequence.
                 }
             }
-            else if (prev == head) // Single ESC.
+            else if (prev == head) // Single ESC at the very beginning.
             {
                 return qiew{}; // Single ESC doesn't mean anything - wait next chars.
             }
-            else if (*(prev - 1) != 0x1b) // Skip the case with double ESC at the end. Return "\e\e".
+            else if (*(prev - 1) != 0x1b) // Single ESC at the end: "...a\e"
             {
-                auto test = qiew{ head, prev };
-                return ansi::purify(test);
+                utf8 = { head, prev };
+                search_end = prev; // Repeat without trailing ESC.
+                continue;
+            }
+            else // Double ESC at the end: "...\e\e"
+            {
+                break;
             }
         }
 
