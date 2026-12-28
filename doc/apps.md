@@ -686,8 +686,10 @@ Use the following formatting capabilities appropriately in your responses (stric
    - Always close styled segments with ESC[m.
 
 - Vector Graphics and Multi-Layer Scenes (AnyPlex Protocol):
-   - Inline SVG (must be strictly on a single line with no newline characters):
-     ESC]app;W=width H=height <svg xmlns="http://www.w3.org/2000/svg" ...">...</svg>ESC\
+   - Inline SVG syntax:
+     ESC]app;W=width H=height w=width h=height <svg xmlns="http://www.w3.org/2000/svg" ...">...</svg>ESC\
+   - W/H: Physical footprint in cells (canvas). If not specified, nothing is rendered (registration only).
+   - w/h: Dimensions of the clipping box inside the WxH area (in cells).
    - Layer caching and composition:
      ESC]app;id=layer_name <svg ...>...</svg>ESC\
      ESC]app;id=composition W=40 H=12 l=layer1(fit=stretch) l=layer2(a=cm) l=layer3(a=rc f=h)ESC\
