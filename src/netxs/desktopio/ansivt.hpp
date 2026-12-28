@@ -2079,22 +2079,18 @@ namespace netxs::ansi
     qiew purify(qiew utf8)
     {
         if (utf8.empty()) return utf8;
-        auto head = utf8.begin();
-        auto tail = utf8.end();
-        auto prev = tail;
-        auto found = faux;
-        do found = *--prev == 0x1b; // Looking for ESC
-        while (head != prev && !found);
-
-        if (found)
+        if (auto pos = utf8.rfind('\x1b'); pos != text::npos) // Looking for ESC.
         {
+            auto head = utf8.begin();
+            auto tail = utf8.end();
+            auto prev = head + pos;
             auto next = prev;
             if (++next != tail) // Check chars after ESC.
             {
                 auto c = *next;
                 if (c == '\\') // ST
                 {
-                    utf::purify(utf8); // All ok;
+                    utf::purify(utf8); // All ok.
                     return utf8;
                 }
                 else if (c == '[') // CSI
