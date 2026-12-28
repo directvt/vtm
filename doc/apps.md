@@ -682,7 +682,6 @@ Use the following formatting capabilities appropriately in your responses (stric
    - Independent underline color (ITU T.416 RGB): ESC[58:2::R:G:Bm (reset with ESC[59m)
    - 32-bit RGBA foreground color (alpha 0..255): ESC[38:2::R:G:B:Am (e.g., ESC[38:2::0:200:255:255m)
    - 32-bit RGBA background color (alpha 0..255): ESC[48:2::R:G:B:Am (e.g., ESC[48:2::30:41:59:180m)
-   - Color-only overlay (recolor existing text without rewriting characters): return to the start of the line with "{" + "''d}" and output the target color followed by NUL bytes ("{" + "''0}") instead of characters.
    - Always close styled segments with ESC[m.
 
 - Vector Graphics and Multi-Layer Scenes (AnyPlex Protocol):
