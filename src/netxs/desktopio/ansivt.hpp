@@ -2213,9 +2213,10 @@ namespace netxs::ansi
             }
             else if (*(prev - 1) != 0x1b) // Single ESC at the end: "...a\e"
             {
-                utf8 = { head, prev };
-                search_end = prev; // Repeat without trailing ESC.
-                continue;
+                utf8 = { head, prev }; // Create a new view.
+                head = utf8.begin();     // Update iterators.
+                search_end = utf8.end(); //
+                continue; // Repeat without trailing ESC.
             }
             else // Double ESC at the end: "...\e\e"
             {
