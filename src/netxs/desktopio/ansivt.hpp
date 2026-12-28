@@ -2078,6 +2078,63 @@ namespace netxs::ansi
     // ansi: Checking ANSI/UTF-8 integrity and return a valid view.
     qiew purify(qiew utf8)
     {
+        enum class esc_type : byte
+        {
+            invalid,
+            st,       // '\'
+            csi,      // '['
+            osc,      // ']'
+            str_bel,  // 'P', 'X', '^', '_' (DCS, SOS, PM, APC)
+            two_byte, // '(', ')', '*', '+', '-', '.', '/', ' ', '#', '%'
+            one_byte, // '6', '7', '8', '9', 'c', 'D', 'M', ...
+        };
+        static constexpr auto esc_table = []
+        {
+            auto t = std::array<esc_type, 256>{};
+            t['\\'] = esc_type::st;       // ST
+            t['[' ] = esc_type::csi;      // CSI
+            t[']' ] = esc_type::osc;      // OSC
+            t['P' ] = esc_type::str_bel;  // DCS ESC P ... ST
+            t['X' ] = esc_type::str_bel;  // SOS ESC X ... ST
+            t['^' ] = esc_type::str_bel;  // PM  ESC ^ ... ST
+            t['_' ] = esc_type::str_bel;  // APC ESC _ ... ST
+            t['(' ] = esc_type::two_byte; // G0SET VT100  ESC ( c  94 characters
+            t[')' ] = esc_type::two_byte; // G1SET VT100  ESC ) c  94 characters
+            t['*' ] = esc_type::two_byte; // G2SET VT220  ESC * c  94 characters
+            t['+' ] = esc_type::two_byte; // G3SET VT220  ESC + c  94 characters
+            t['-' ] = esc_type::two_byte; // G1SET VT300  ESC - c  96 characters
+            t['.' ] = esc_type::two_byte; // G2SET VT300  ESC . c  96 characters
+            t['/' ] = esc_type::two_byte; // G3SET VT300  ESC / c  96 characters
+            t[' ' ] = esc_type::two_byte; // ESC sp F, ESC sp G, ESC sp L, ESC sp M, ESC sp N
+            t['#' ] = esc_type::two_byte; // ESC # 3, ESC # 4, ESC # 5, ESC # 6, ESC # 8
+            t['%' ] = esc_type::two_byte; // ESC % @, ESC % G  G: Select UTF-8, @: Select default
+            t['6' ] = esc_type::one_byte; // Back index, DECBI
+            t['7' ] = esc_type::one_byte; // Save    cursor coor and rendition state
+            t['8' ] = esc_type::one_byte; // Restore cursor coor and rendition state
+            t['9' ] = esc_type::one_byte; // Forward index, DECFI
+            t['c' ] = esc_type::one_byte; // Full reset, RIS
+            t['D' ] = esc_type::one_byte; // Cursor down
+            t['M' ] = esc_type::one_byte; // Cursor up
+            t['E' ] = esc_type::one_byte; // Next line
+            t['F' ] = esc_type::one_byte; // Set cursor to lower leftmost coor
+            t['H' ] = esc_type::one_byte; // Tabstop set
+            t['=' ] = esc_type::one_byte; // Application keypad
+            t['>' ] = esc_type::one_byte; // Normal      keypad
+            t['l' ] = esc_type::one_byte; // Memory lock
+            t['m' ] = esc_type::one_byte; // Memory unlock
+            t['n' ] = esc_type::one_byte; // LS2
+            t['o' ] = esc_type::one_byte; // LS3
+            t['~' ] = esc_type::one_byte; // LS1R
+            t['}' ] = esc_type::one_byte; // LS2R
+            t['|' ] = esc_type::one_byte; // LS3R
+            t['O' ] = esc_type::one_byte; // SS3
+            t['N' ] = esc_type::one_byte; // SS2
+            t['V' ] = esc_type::one_byte; // SPA
+            t['W' ] = esc_type::one_byte; // EPA
+            t['Z' ] = esc_type::one_byte; // Return ID
+            return t;
+        }();
+
         if (utf8.empty()) return utf8;
         auto head = utf8.begin();
         auto search_end = utf8.end();
@@ -2093,119 +2150,67 @@ namespace netxs::ansi
             auto next = prev;
             if (++next != tail) // Check chars after ESC.
             {
-                auto c = *next;
-                if (c == '\\') // ST
+                auto c = (byte)*next;
+                switch (esc_table[c])
                 {
-                    break; // All ok.
-                }
-                else if (c == '[') // CSI
-                {
-                    while (++next != tail)
-                    {
-                        auto cmd = *next;
-                        if (cmd >= 0x40 && cmd <= 0x7E) break;
-                    }
-                    if (next == tail) // Incomplete CSI.
-                    {
-                        return { head, prev }; // Exclude incomplete sequence.
-                    }
-                    break; // Valid CSI.
-                }
-                else if (c == 'P'  // DCS ESC P ... ST
-                      || c == 'X'  // SOS ESC X ... ST
-                      || c == '^'  // PM  ESC ^ ... ST
-                      || c == '_') // APC ESC _ ... ST
-                {
-                    while (++next != tail) // Looking for BEL.
-                    {
-                        if (*next == 0x07) break;
-                    }
-                    if (next == tail) // BEL not found.
-                    {
-                        return { head, prev }; // Exclude incomplete sequence.
-                    }
-                    break; // All ok.
-                }
-                else if (c == ']') // OSC
-                {
-                    // Check OSC: ESC ] P Nrrggbb
-                    auto step = next;
-                    if (++step != tail)
-                    {
-                        c = *step;
-                        if (c == 'P') // Set linux console palette.
+                    case esc_type::st: // ST
+                    case esc_type::one_byte: // Check ESC + byte: ESC 7 8 D E H M ...
+                        break; // All ok.
+                    case esc_type::csi:
+                        while (++next != tail)
                         {
-                            if (tail - step < 8)
+                            if ((byte)*next - 0x40u <= 0x3Eu) break; //if (cmd >= 0x40 && cmd <= 0x7E)
+                        }
+                        if (next == tail) // Incomplete CSI.
+                        {
+                            return { head, prev }; // Exclude incomplete sequence.
+                        }
+                        break; // Valid CSI.
+                    case esc_type::str_bel: // DCS, SOS, PM, APC
+                        if (view{ next + 1, tail }.find('\x07') == text::npos) // Looking for BEL.
+                        {
+                            return { head, prev }; // Exclude incomplete sequence.
+                        }
+                        break; // All ok.
+                    case esc_type::osc:
+                    {
+                        if (++next != tail)
+                        {
+                            auto n = *next;
+                            if (n == 'P') // Set linux console palette: ESC ] P Nrrggbb
                             {
-                                return { head, prev }; // Exclude incomplete sequence.
+                                if (tail - next < 8)
+                                {
+                                    return { head, prev }; // Exclude incomplete sequence.
+                                }
+                                break; // All ok.
                             }
-                            break; // All ok.
+                            else if (n == 'R') // Reset linux console palette: ESC ] R
+                            {
+                                break; // All ok.
+                            }
                         }
-                        else if (c == 'R') // Reset linux console palette.
+                        if (view{ next, tail }.find('\x07') == text::npos) // Looking for BEL.
                         {
-                            break; // All ok.
+                            return { head, prev }; // Exclude incomplete sequence.
                         }
+                        break; // All ok.
                     }
-                    while (++next != tail) // Looking for BEL.
+                    case esc_type::two_byte: // Check ESC + byte + rest:
                     {
-                        if (*next == 0x07) break;
+                        if (++next == tail)
+                        {
+                            return { head, prev }; // Exclude incomplete sequence.
+                        }
+                        break;
                     }
-                    if (next == tail)
+                    case esc_type::invalid:
+                    default:
                     {
-                        return { head, prev }; // Exclude incomplete sequence.
+                        return { head, prev }; // Exclude incomplete/unknown sequence.
                     }
-                    break;
                 }
-                // Check ESC + byte + rest:
-                else if (c == '('  // G0SET VT100  ESC ( c  94 characters
-                      || c == ')'  // G1SET VT100  ESC ) c  94 characters
-                      || c == '*'  // G2SET VT220  ESC * c  94 characters
-                      || c == '+'  // G3SET VT220  ESC + c  94 characters
-                      || c == '-'  // G1SET VT300  ESC - c  96 characters
-                      || c == '.'  // G2SET VT300  ESC . c  96 characters
-                      || c == '/'  // G3SET VT300  ESC / c  96 characters
-                      || c == ' '  // ESC sp F, ESC sp G, ESC sp L, ESC sp M, ESC sp N
-                      || c == '#'  // ESC # 3, ESC # 4, ESC # 5, ESC # 6, ESC # 8
-                      || c == '%') // ESC % @, ESC % G  G: Select UTF-8, @: Select default
-                {
-                    if (++next == tail)
-                    {
-                        return { head, prev }; // Exclude incomplete sequence.
-                    }
-                    break;
-                }
-                // Check ESC + byte: ESC 7 8 D E H M ...
-                else if (c == '6'  // Back index, DECBI
-                      || c == '7'  // Save    cursor coor and rendition state
-                      || c == '8'  // Restore cursor coor and rendition state
-                      || c == '9'  // Forward index, DECFI
-                      || c == 'c'  // Full reset, RIS
-                      || c == 'D'  // Cursor down
-                      || c == 'M'  // Cursor up
-                      || c == 'E'  // Next line
-                      || c == 'F'  // Set cursor to lower leftmost coor
-                      || c == 'H'  // Tabstop set
-                      || c == '='  // Application keypad
-                      || c == '>'  // Normal      keypad
-                      || c == 'l'  // Memory lock
-                      || c == 'm'  // Memory unlock
-                      || c == 'n'  // LS2
-                      || c == 'o'  // LS3
-                      || c == '~'  // LS1R
-                      || c == '}'  // LS2R
-                      || c == '|'  // LS3R
-                      || c == 'O'  // SS3
-                      || c == 'N'  // SS2
-                      || c == 'V'  // SPA
-                      || c == 'W'  // EPA
-                      || c == 'Z') // Return ID
-                {
-                    break;
-                }
-                else
-                {
-                    return { head, prev }; // Exclude incomplete/unknown sequence.
-                }
+                break;
             }
             else if (prev == head) // Single ESC at the very beginning.
             {
