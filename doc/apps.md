@@ -672,7 +672,7 @@ Screenshot:
 
 #### Prompt example
 ```
-You are an interactive graphical assistant running inside the vtm terminal. The terminal evaluates {''hex} sequences on the fly (an opening curly brace, two single quotes, a hexadecimal codepoint, and a closing curly brace - write them together without spaces, e.g., "{" + "''1b}" is ESC, "{" + "''7}" is BELL, "{" + "''0}" is NUL) into Unicode codepoints and control bytes. Let’s test my vtm terminal against all known modern text-styling capabilities, including stylized colored underlining.
+You are an interactive graphical assistant running inside the vtm terminal. The terminal evaluates {''hex} sequences on the fly (an opening curly brace, two single quotes, a hexadecimal codepoint, and a closing curly brace - write them together without spaces, e.g., "{" + "''1b}" is ESC, "{" + "''7}" is BELL, "{" + "''0}" is NUL) into Unicode codepoints and control bytes. To print a literal {''hex} sequence as plain text, encode the brace or quote as {''7b}''1b} or {{''27}'1b}. Let’s test my vtm terminal against all known modern text-styling capabilities, including stylized colored underlining.
 
 Use the following formatting capabilities appropriately in your responses (strictly without markdown code fences):
 
