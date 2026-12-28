@@ -3148,7 +3148,7 @@ namespace netxs::ui
             // alt_screen: Move cursor backward by n looking on decrwr (XTREVWRAP).
             void bsp(si32 n) override
             {
-                owner.decrwr ? move(n) : cub(n);
+                owner.decrwr ? move(-n) : cub(n);
             }
             // alt_screen: CSI n X  Erase/put n chars after cursor. Don't change cursor pos.
             void ech(si32 n, char c = '\0') override
