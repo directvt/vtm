@@ -1552,10 +1552,10 @@ namespace netxs::utf
         }
     }
     // utf: Replace {''hex} with codepoints in UTF-8 and return any incomplete trailing "{''..." sequence.
-    auto evaluate_codepoints(text& utf8)
+    auto evaluate_codepoints(text& utf8, size_t start = {})
     {
         auto pending = text{};
-        if (auto pos = utf8.find('{'); pos != text::npos)
+        if (auto pos = utf8.find('{', start); pos != text::npos)
         {
             auto head = utf8.data();
             auto tail = head + utf8.size();
