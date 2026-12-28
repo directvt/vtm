@@ -1242,10 +1242,16 @@ namespace netxs::ui
                                                                                     //   Pi=2  Request Sixel graphics geometry (pixels). Pv=width;height  Two integers for graphics geometry.
                                                                                     //   Pi=3  Request ReGIS graphics geometry (pixels). Not supported.
                                                                                     //   Pa=   1: Request current. 2: Reset to default. 3: Set to value in Pv. 4: Request the maximum allowed value.
-                vt.oscer[osc_label_title] = V{ p->owner.wtrack.set(osc_label_title, q); };
-                vt.oscer[osc_label      ] = V{ p->owner.wtrack.set(osc_label,       q); };
-                vt.oscer[osc_title      ] = V{ p->owner.wtrack.set(osc_title,       q); };
-                vt.oscer[osc_xprop      ] = V{ p->owner.wtrack.set(osc_xprop,       q); };
+                static constexpr auto pop_st = [](auto& q){ assert(q.size() && (q.back() == ansi::c0_bel || q.back() == ansi::esc_st)); q.remove_suffix(q.back() == ansi::c0_bel ? 1/* BEL */ : 2/* ESC\ */); };
+                vt.oscer[osc_label_title] = V{ pop_st(q); p->owner.wtrack.set(osc_label_title, q); };
+                vt.oscer[osc_label      ] = V{ pop_st(q); p->owner.wtrack.set(osc_label,       q); };
+                vt.oscer[osc_title      ] = V{ pop_st(q); p->owner.wtrack.set(osc_title,       q); };
+                vt.oscer[osc_xprop      ] = V{ pop_st(q); p->owner.wtrack.set(osc_xprop,       q); };
+                vt.oscer[osc_clipboard  ] = V{ pop_st(q); p->owner.forward_clipboard(q);           };
+                vt.oscer[osc_term_notify] = V{ pop_st(q); p->owner.osc_notify(q);                  };
+                vt.oscer[osc_semantic_fx] = V{ pop_st(q); p->owner.osc_marker(q);                  };
+                vt.oscer[osc_glyph      ] = V{ pop_st(q); p->owner.osc_glyphs(q);                  };
+                vt.oscer[osc_app        ] = V{ pop_st(q); p->owner.osc_images(q);                  };
                 vt.oscer[osc_linux_color] = V{ p->owner.ctrack.set(osc_linux_color, q); };
                 vt.oscer[osc_linux_reset] = V{ p->owner.ctrack.set(osc_linux_reset, q); };
                 vt.oscer[osc_set_palette] = V{ p->owner.ctrack.set(osc_set_palette, q); };
@@ -1256,11 +1262,6 @@ namespace netxs::ui
                 vt.oscer[osc_reset_fgclr] = V{ p->owner.ctrack.set(osc_reset_fgclr, q); };
                 vt.oscer[osc_reset_bgclr] = V{ p->owner.ctrack.set(osc_reset_bgclr, q); };
                 vt.oscer[osc_reset_crclr] = V{ p->owner.ctrack.set(osc_reset_crclr, q); };
-                vt.oscer[osc_clipboard  ] = V{ p->owner.forward_clipboard(q);           };
-                vt.oscer[osc_term_notify] = V{ p->owner.osc_notify(q);                  };
-                vt.oscer[osc_semantic_fx] = V{ p->owner.osc_marker(q);                  };
-                vt.oscer[osc_glyph      ] = V{ p->owner.osc_glyphs(q);                  };
-                vt.oscer[osc_app        ] = V{ p->owner.osc_images(q);                  };
                 #undef V
 
                 // Log all unimplemented CSI commands.

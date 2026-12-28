@@ -3149,6 +3149,7 @@ struct impl : consrv
 
         if (auto datasize = size_check(packet.packsz,  answer.readoffset()))
         {
+            auto prev_size = scroll_handle.toUTF8.size();
             auto& codec = *outenc;
             if (packet.input.utf16)
             {
@@ -3172,7 +3173,7 @@ struct impl : consrv
                 codec.decode(scroll_handle.toANSI, scroll_handle.toUTF8);
             }
 
-            auto pending = utf::evaluate_codepoints(scroll_handle.toUTF8);
+            auto pending = utf::evaluate_codepoints(scroll_handle.toUTF8, prev_size);
             if (auto crop = ansi::purify(scroll_handle.toUTF8))
             {
                 auto active = scroll_handle.link == &uiterm.target || scroll_handle.link == uiterm.target; // Target buffer can be changed during vt execution (eg: switch to altbuf).
@@ -5169,7 +5170,7 @@ struct consrv : ipc::stdcon
             if (shot && alive())
             {
                 flow += shot;
-                auto pending = utf::evaluate_codepoints(flow);
+                auto pending = utf::evaluate_codepoints(flow, flow.size() - shot.size());
                 auto crop = ansi::purify(flow);
                 terminal.ondata(crop);
                 flow.erase(0, crop.size()); // Delete processed data.
