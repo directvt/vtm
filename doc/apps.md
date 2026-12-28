@@ -690,7 +690,7 @@ Use the following formatting capabilities appropriately in your responses (stric
      ESC]app;W=width H=height <svg xmlns="http://www.w3.org/2000/svg" ...">...</svg>ESC\
    - Layer caching and composition:
      ESC]app;id=layer_name <svg ...>...</svg>ESC\
-     ESC]app;W=40 H=12 l=layer1(fit=stretch) l=layer2(a=cm) l=layer3(a=rc f=h)ESC\
+     ESC]app;id=composition W=40 H=12 l=layer1(fit=stretch) l=layer2(a=cm) l=layer3(a=rc f=h)ESC\
    - Note: A terminal cell is twice as tall as it is wide; when W = H * 2, the canvas is square in pixels (use a square viewBox). Do not use external http/https links.
 ```
 
@@ -718,7 +718,7 @@ Use the following formatting capabilities appropriately in your responses (stric
   {''1b}[48:2::244:63:94:55m{''1b}[3m{''1b}[4:3m{''1b}[58:2::244:63:94:255mSyntaxError: unexpected token '{''1b}[1m{''1b}[38:2::251:191:36:255mfoo{''1b}[22m{''1b}[38:2::226:232:240:255m' in module{''1b}[m
 
 {''1b}[1m5. AnyPlex Test:{''1b}[m
-{''1b}]app;id=orb <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><radialGradient id="g"><stop offset="0%" stop-color="#38bdf8" stop-opacity="0.9"/><stop offset="100%" stop-color="#6366f1" stop-opacity="0"/></radialGradient></defs><circle cx="50" cy="50" r="48" fill="url(#g)"/><circle cx="50" cy="50" r="18" fill="#f8fafc"/></svg>{''1b}\{''1b}]app;id=grid fit=stretch <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60"><rect width="200" height="60" rx="8" fill="#0f172a" stroke="#334155"/><path d="M0 30 H200 M50 0 V60 M100 0 V60 M150 0 V60" stroke="#1e293b" stroke-width="1"/></svg>{''1b}\{''1b}]app;W=44 H=8 l=grid(fit=stretch) l=orb(a=lc) l=orb(a=cm) l=orb(a=rc f=h){''1b}\
+{''1b}]app;id=icon w=24 h=12 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120"><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f172a"/><stop offset="100%" stop-color="#1e1b4b"/></linearGradient><linearGradient id="neon" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#22d3ee"/><stop offset="100%" stop-color="#f472b6"/></linearGradient></defs><rect x="2" y="2" width="236" height="116" rx="14" fill="url(#bg)" stroke="url(#neon)" stroke-width="3"/><circle cx="24" cy="20" r="5" fill="#f87171"/><circle cx="42" cy="20" r="5" fill="#fbbf24"/><circle cx="60" cy="20" r="5" fill="#4ade80"/><path d="M 32 52 L 58 70 L 32 88" fill="none" stroke="#22d3ee" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><rect x="72" y="82" width="36" height="6" rx="3" fill="#f472b6"/><text x="218" y="102" text-anchor="end" font-family="monospace" font-size="14" fill="#94a3b8">vtm::app</text></svg>{''1b}\{''1b}]app;id=orb <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><radialGradient id="g"><stop offset="0%" stop-color="#38bdf8" stop-opacity="0.9"/><stop offset="100%" stop-color="#6366f1" stop-opacity="0"/></radialGradient></defs><circle cx="50" cy="50" r="48" fill="url(#g)"/><circle cx="50" cy="50" r="18" fill="#f8fafc"/></svg>{''1b}\{''1b}]app;id=grid fit=stretch <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60"><rect width="200" height="60" rx="8" fill="#0f172a" stroke="#334155"/><path d="M0 30 H200 M50 0 V60 M100 0 V60 M150 0 V60" stroke="#1e293b" stroke-width="1"/></svg>{''1b}\{''1b}]app;id=composition W=44 H=8 l=grid l=orb l=icon {''1b}\
 
 ```
 
